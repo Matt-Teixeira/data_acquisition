@@ -1,4 +1,4 @@
-FROM node:lts
+FROM node:26-trixie
  
 # Build-time arguments
 ARG USER_ID

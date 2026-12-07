@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build for data_acquisition: deps + image. Fleet paradigm (docs/migration_CLAUDE.md Part 1).
 #
-#   1. npm install at the project root, run inside a throwaway node:lts container
+#   1. npm install at the project root, run inside a throwaway node:26-trixie container
 #      as the CALLING host user, so node_modules lands IN-TREE with ownership
 #      matching the host (no shared cache dir — each copy owns its deps).
 #   2. docker compose build app_tools. All build args (USER_ID, DOCKER_GID,
@@ -27,7 +27,7 @@ docker run --rm \
   -v "$(pwd)":/workspace -w /workspace \
   --user "$(id -u):$(id -g)" \
   -e NPM_CONFIG_CACHE=/tmp/.npm \
-  node:lts npm install
+  node:26-trixie npm install
 
 echo "==> docker compose build app_tools (image data-acqu:${USER_ID})"
 docker compose build app_tools
