@@ -157,6 +157,11 @@ bash preflight-check.sh   # exit 0 + ZERO warnings = good to run
   `varchar(8)`. A longer id fails the whole batched upsert AFTER `offline_alert` has
   already cleared the queue, dropping that cycle's real entries — test ids must be
   8 characters or fewer.
+- SME15805's `monitor_magnet_lt_boiloff.dat` was deleted from `config.mag` on
+  2026-12-07: that file never comes from the magnet, so every run's local
+  rsync of it failed (code 23) and graded the run partial. The row is only
+  config, not code — a reseed from production reintroduces it. Backup:
+  `~/config_mag_SME15805_boiloff-20261207.csv`.
 - Verify any run from the DB, not the log file:
   ```sql
   SELECT (verbose_log->0->'note'->>'RELEASE_SHA') sha,
