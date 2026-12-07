@@ -15,4 +15,4 @@ FROM
     JOIN config.acquisition ac ON sys.id = ac.system_id
 WHERE
     process_log = true
-    AND sys.id IN ('SME21915','SME16901','SME16902','SME01427');
+    AND sys.id IN ('SME16901','SME16902','SME16893','SME21915');
