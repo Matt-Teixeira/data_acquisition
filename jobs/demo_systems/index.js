@@ -89,6 +89,7 @@ const runJob = async (run_log, config, capture_datetime) => {
       let note = {
         job_id,
         config,
+        sme: (Array.isArray(config) && config[0]) || null,
         message: "JOB HALTED -> NON-CONFORMANT config",
       };
       await addLogEvent(W, run_log, "runJob", det, note, null);
@@ -120,6 +121,7 @@ const runJob = async (run_log, config, capture_datetime) => {
       let note = {
         job_id,
         config,
+        sme,
         fileSizeAfterRsync,
         message: "JOB HALTED",
       };

@@ -34,9 +34,25 @@ async function reset_tunnel(run_log) {
     await addLogEvent(I, run_log, "reset_tunnel", cal, { ip_queue }, null);
 
     const parsed_data = extract_ip(ip_queue);
+    // Map each queued ip back to its system(s) so a NO TUNNEL FOUND warning
+    // is attributable. Built from ip_queue directly: extract_ip's id[] and
+    // ip_addresses[] are not index-aligned (id is pushed for every entry).
+    const system_ids_by_ip = {};
+    for (const entry of ip_queue) {
+      const ip =
+        entry.data_source === "hhm"
+          ? entry.host_ip
+          : entry.data_source === "mmb"
+          ? entry.mmb_ip
+          : null;
+      if (!ip) continue;
+      const ids = (system_ids_by_ip[ip] ||= []);
+      if (!ids.includes(entry.id)) ids.push(entry.id);
+    }
     const tunnels_by_ip = await getTunnelsByIP(
       run_log,
-      parsed_data.ip_addresses
+      parsed_data.ip_addresses,
+      system_ids_by_ip
     );
     await addLogEvent(
       I,

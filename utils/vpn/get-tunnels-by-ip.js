@@ -5,7 +5,9 @@ const {
 const [addLogEvent] = require('../logger/log');
 const db = require('../../utils/db/pg-pool');
 
-const getTunnelsByIP = async (run_log, ip_addresses) => {
+// system_ids_by_ip: optional { ip: [system_id, ...] } so a per-ip warning can
+// name the system(s) behind it (incident-engine keys incidents on note.system_id).
+const getTunnelsByIP = async (run_log, ip_addresses, system_ids_by_ip = {}) => {
    try {
       const pq = `
       SELECT 	* 
@@ -28,9 +30,14 @@ const getTunnelsByIP = async (run_log, ip_addresses) => {
          );
 
          if (!tunnel) {
+            // The ip is in no util.ip_sec remote subnet: the system is not
+            // behind a VNS3 tunnel we know of (or ip_sec is stale for it).
+            const system_ids = system_ids_by_ip[ip] || [];
             note = {
                ip: ip,
                txt: 'NO TUNNEL FOUND',
+               system_id: system_ids[0] ?? null,
+               system_ids,
             };
             addLogEvent(W, run_log, 'getTunnelsByIP', qaf, note, null);
             continue;
