@@ -13,7 +13,10 @@ const {
   scrubSecrets,
   redactError,
   truncateStream,
+  timeoutShape,
+  prefixErrorWith,
 } = require("../util/log_shapes");
+const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 const [
   addLogEvent,
   ,
@@ -92,6 +95,7 @@ const exec_phil_cv_data_grab = async (
 
   const timer_label = `exec.${system.id}.${++call_seq}`;
   startTimer(run_log, timer_label);
+  const exec_started = Date.now();
   try {
   try {
     const { stdout, stderr } = await execFile(
@@ -223,6 +227,16 @@ const exec_phil_cv_data_grab = async (
       stdout: truncateStream(safe.stdout),
       stderr: truncateStream(safe.stderr),
     };
+    // Timed out? Lead with that (err_msg + note.message): the child's output
+    // may hold an earlier, unrelated error that would otherwise read as the cause.
+    const timeout = timeoutShape(error, {
+      elapsed_ms: Date.now() - exec_started,
+      shell_s: SHELL_TIMEOUT_S,
+      exec_ms: EXEC_TIMEOUT_MS,
+      script_path: execPath,
+    });
+    if (timeout) Object.assign(catch_note, timeout);
+    const logged_err = timeout ? prefixErrorWith(safe, timeout.message) : safe;
     console.log("\n*********** Catch Error *****************");
     console.log(safe);
 
@@ -249,7 +263,7 @@ const exec_phil_cv_data_grab = async (
         "exec_phil_cv_data_grab",
         cat,
         catch_note,
-        safe
+        logged_err
       );
 
       // IF IP RESET, JUST SEND TO QUEUE TO NOT RUN RESET AGAIN
@@ -258,12 +272,9 @@ const exec_phil_cv_data_grab = async (
         await add_to_online_queue(job_id, run_log, {
           id: system.id,
           capture_datetime,
-          successful_acquisition: extracted_err_message.successful_acquisition,
           data_source: system.data_source,
-          host_intervention: extracted_err_message.manual_intervention,
-          connection_error: extracted_err_message.message,
-          conn_err: extracted_err_message.connection_error,
-          error_category: extracted_err_message.error_category,
+          // timed out -> never a success (util/tools/catch_queue_record.js)
+          ...catchQueueRecord(extracted_err_message, timeout),
           phase: PHASE
         });
 
@@ -283,6 +294,21 @@ const exec_phil_cv_data_grab = async (
     // error.code === 124: coreutils `timeout` wrapper killed the child.
     // error.killed === true: Node's execFile { timeout } option fired SIGKILL.
     if (error.code === 124 || error.killed === true) {
+      // Breadcrumb (was silent here): same shape as exec_hhm_data_grab's.
+      await addLogEvent(
+        W,
+        run_log,
+        "exec_phil_cv_data_grab",
+        cat,
+        {
+          ...catch_note,
+          error_category: "hanging_exec",
+          reason: error.killed
+            ? "execFile-timeout-SIGKILL"
+            : "coreutils-timeout-124",
+        },
+        logged_err
+      );
       if (ip_reset) {
         await add_to_online_queue(job_id, run_log, {
           id: system.id,
@@ -315,7 +341,7 @@ const exec_phil_cv_data_grab = async (
       "exec_phil_cv_data_grab",
       cat,
       catch_note,
-      safe
+      logged_err
     );
     await add_to_online_queue(job_id, run_log, {
       id: system.id,

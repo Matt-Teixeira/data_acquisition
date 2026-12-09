@@ -29,6 +29,7 @@ const {
   timeoutShape,
   prefixErrorWith,
 } = require("../util/log_shapes");
+const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 
 const PHASE = "grab";
 // Positional slot the HHM shell-script convention reserves for the password
@@ -270,12 +271,9 @@ const exec_hhm_data_grab = async (
         await add_to_online_queue(job_id, run_log, {
           id: system.id,
           capture_datetime,
-          successful_acquisition: extracted_err_message.successful_acquisition,
           data_source: system.data_source,
-          host_intervention: extracted_err_message.manual_intervention,
-          connection_error: extracted_err_message.message,
-          conn_err: extracted_err_message.connection_error,
-          error_category: extracted_err_message.error_category,
+          // timed out -> never a success (util/tools/catch_queue_record.js)
+          ...catchQueueRecord(extracted_err_message, timeout),
           phase: PHASE,
         });
 

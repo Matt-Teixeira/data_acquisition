@@ -1,10 +1,12 @@
 // read/exec-timeout.test.js — timeout attribution on the exec CATCH paths.
-// Pins two things:
+// Pins three things:
 //   1. a timed-out child is LOGGED as a timeout (err_msg + note.message lead
 //      with "TIMED OUT (...)"), naming the limit that fired;
-//   2. ROUTING is unchanged: in-app classification of raw child output gives
-//      exactly the result it gave before the hanging_exec regex entry existed,
-//      and the online/redis queues receive the same records as before.
+//   2. in-app classification of raw child output gives exactly the result it
+//      gave before the hanging_exec regex entry existed, and queue routing
+//      (online vs ip:queue) is unchanged;
+//   3. a timed-out pull is NEVER queued as a successful acquisition, even when
+//      its output also holds a file-level partial (util/tools/catch_queue_record).
 // No database, no Redis: those modules are stubbed below.
 // Run from the repo root:  node --test read/exec-timeout.test.js
 "use strict";
@@ -34,8 +36,10 @@ const {
   connection_regexes,
 } = require("../util/tools/connection_regex");
 const { timeoutShape, prefixErrorWith } = require("../util/log_shapes");
+const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 const exec_hhm_data_grab = require("./exec-hhm_data_grab");
 const exec_list_dirs = require("./exec-list_dirs");
+const exec_phil_cv_data_grab = require("./exec-phil_cv_data_grab");
 
 const reset = () => {
   queued.online.length = 0;
@@ -137,7 +141,7 @@ const HUNG_PULL =
   'echo "mget: Access failed: No such file (/usr/g/service/state/TubeSpits.csv)" >&2\n' +
   "timeout 1 sleep 10";
 
-test("exec_hhm_data_grab: inner timeout is logged as a timeout; routing as before", async () => {
+test("exec_hhm_data_grab: inner timeout is logged as a timeout and never queued as a success", async () => {
   reset();
   const dir = tmpDir();
   const script = writeScript(dir, "ge_fake.sh", HUNG_PULL);
@@ -147,11 +151,16 @@ test("exec_hhm_data_grab: inner timeout is logged as a timeout; routing as befor
     ["10.0.0.1", "user", "pw"], "2026-12-09 00:00:00", false, 30);
 
   assert.equal(r, false);
-  // Routing: same as before the change (extraction match -> online queue).
-  assert.equal(queued.online.length, 1);
-  assert.equal(queued.online[0].error_category, "file_missing_partial");
-  assert.equal(queued.online[0].conn_err, false);
+  // Routing as before (extraction match -> online queue, not ip:queue), but the
+  // record is the timeout, not the "No such file" partial (SME21855 2026-12-09).
   assert.equal(queued.redis.length, 0);
+  assert.equal(queued.online.length, 1);
+  assert.equal(queued.online[0].successful_acquisition, false);
+  assert.equal(queued.online[0].error_category, "hanging_exec");
+  assert.equal(queued.online[0].connection_error, "TIMED OUT (exit 124, inner `timeout 1` in ge_fake.sh)");
+  assert.equal(queued.online[0].conn_err, false); // box answered: not offline
+  assert.equal(queued.online[0].host_intervention, false);
+  assert.equal(queued.online[0].phase, "grab");
 
   const ev = run_log.log_events.find((e) => e.type === "ERROR");
   assert.ok(ev, "an error event was logged");
@@ -179,6 +188,8 @@ test("exec_hhm_data_grab: a non-timeout failure is logged exactly as before", as
   assert.equal(ev.note.timed_out, undefined);
   assert.equal(ev.note.message, undefined);
   assert.equal(queued.online[0].error_category, "file_missing_partial");
+  assert.equal(queued.online[0].successful_acquisition, true); // partial pull, unchanged
+  assert.equal(queued.online[0].conn_err, false);
 });
 
 test("exec_list_dirs: a plain timeout now leaves a breadcrumb; routing as before", async () => {
@@ -212,4 +223,65 @@ test("exec_list_dirs: stderr connection WARN carries the cause in note.message",
   assert.equal(ev.note.error_category, "max_retries");
   assert.match(ev.note.stderr, /max-retries exceeded/); // stderr kept
   assert.deepEqual(queued.redis, ["SMETEST1"]); // routing unchanged
+});
+
+// --- 4. the queue-record rule -------------------------------------------------
+
+const entry = (category) =>
+  connection_regexes.find((e) => e.error_category === category);
+const TIMEOUT = { timed_out: true, message: "TIMED OUT (exit 124, outer timeout 90s)" };
+
+test("catchQueueRecord: no timeout -> the matched entry's values, unchanged", () => {
+  for (const e of connection_regexes) {
+    assert.deepEqual(catchQueueRecord(e, null), {
+      successful_acquisition: e.successful_acquisition,
+      host_intervention: e.manual_intervention,
+      connection_error: e.message,
+      conn_err: e.connection_error,
+      error_category: e.error_category,
+    });
+  }
+});
+
+test("catchQueueRecord: a timeout is never a successful acquisition, for ANY entry", () => {
+  for (const e of connection_regexes) {
+    assert.equal(catchQueueRecord(e, TIMEOUT).successful_acquisition, false, e.error_category);
+  }
+});
+
+test("catchQueueRecord: timeout replaces a file-level partial, keeps host_intervention", () => {
+  assert.deepEqual(catchQueueRecord(entry("file_missing_partial"), TIMEOUT), {
+    successful_acquisition: false,
+    host_intervention: false,
+    connection_error: TIMEOUT.message,
+    conn_err: false,
+    error_category: "hanging_exec",
+  });
+  const perm = catchQueueRecord(entry("permission_denied_partial"), TIMEOUT);
+  assert.equal(perm.error_category, "hanging_exec");
+  assert.equal(perm.host_intervention, true);
+});
+
+test("catchQueueRecord: timeout keeps a connection match's own category", () => {
+  const r = catchQueueRecord(entry("max_retries"), TIMEOUT);
+  assert.equal(r.error_category, "max_retries");
+  assert.equal(r.conn_err, true);
+  assert.equal(r.successful_acquisition, false);
+});
+
+test("exec_phil_cv_data_grab: hung transfer after a partial is not queued as a success", async () => {
+  reset();
+  const dir = tmpDir();
+  const script = writeScript(dir, "phil_cv_fake.sh",
+    'echo "mirror: Logging.zip: open failed" >&2\ntimeout 1 sleep 10');
+  const run_log = newRunLog();
+  const r = await exec_phil_cv_data_grab("job", run_log, "SMETEST1", script, { id: "SMETEST1" },
+    ["10.0.0.1", "user", "pw"], "logs", "2026-12-09 00:00:00", false);
+  assert.equal(r, false);
+  assert.equal(queued.redis.length, 0);
+  assert.equal(queued.online.length, 1);
+  assert.equal(queued.online[0].successful_acquisition, false);
+  assert.equal(queued.online[0].error_category, "hanging_exec");
+  const ev = run_log.log_events.find((e) => e.type === "ERROR");
+  assert.match(ev.err_msg, /^TIMED OUT \(exit 124, inner `timeout 1` in phil_cv_fake\.sh\): /);
 });
