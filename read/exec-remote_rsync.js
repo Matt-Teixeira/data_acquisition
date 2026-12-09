@@ -11,7 +11,12 @@ const {
   connection_regexes
 } = require("../util/tools/connection_regex");
 const [addLogEvent] = require("../utils/logger/log");
-const { redactArgsForLog } = require("../util/log_shapes");
+const {
+  redactArgsForLog,
+  timeoutShape,
+  prefixErrorWith,
+} = require("../util/log_shapes");
+const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 const {
   type: { I, W, E },
   tag: { cal, det, cat, seq, qaf }
@@ -44,12 +49,13 @@ const exec_remote_rsync = async (
     args: redactArgsForLog(rsyncShArgs, [0])
   };
 
+  const resolvedExecMs = Math.max(
+    EXEC_TIMEOUT_MS,
+    RSYNC_SHELL_TIMEOUT_S * 1000 + 30_000
+  );
+  const exec_started = Date.now();
   try {
     await addLogEvent(I, run_log, "exec_remote_rsync", cal, note, null);
-    const resolvedExecMs = Math.max(
-      EXEC_TIMEOUT_MS,
-      RSYNC_SHELL_TIMEOUT_S * 1000 + 30_000
-    );
     const { stdout, stderr } = await execFile(
       "timeout",
       [`${RSYNC_SHELL_TIMEOUT_S}s`, rsyncShPath, ...rsyncShArgs],
@@ -96,7 +102,21 @@ const exec_remote_rsync = async (
     return;
   } catch (error) {
     console.log(error);
-    await addLogEvent(E, run_log, "exec_remote_rsync", cat, note, error);
+    // Timed out? Lead with that (err_msg + note.message), as the HHM wrappers do.
+    const timeout = timeoutShape(error, {
+      elapsed_ms: Date.now() - exec_started,
+      shell_s: RSYNC_SHELL_TIMEOUT_S,
+      exec_ms: resolvedExecMs,
+      script_path: rsyncShPath,
+    });
+    await addLogEvent(
+      E,
+      run_log,
+      "exec_remote_rsync",
+      cat,
+      timeout ? { ...note, ...timeout } : note,
+      timeout ? prefixErrorWith(error, timeout.message) : error
+    );
 
     // Without capture_datetime the caller hasn't opted into queue writing
     // (preserves backwards compat for any non-MMB caller that used this
@@ -123,12 +143,9 @@ const exec_remote_rsync = async (
         await add_to_online_queue(job_id, run_log, {
           id: sme,
           capture_datetime,
-          successful_acquisition: extracted.successful_acquisition,
           data_source: "mmb",
-          host_intervention: extracted.manual_intervention,
-          connection_error: extracted.message,
-          conn_err: extracted.connection_error,
-          error_category: extracted.error_category,
+          // timed out -> never a success (util/tools/catch_queue_record.js)
+          ...catchQueueRecord(extracted, timeout),
           phase: PHASE
         });
         return null;
@@ -147,12 +164,9 @@ const exec_remote_rsync = async (
       await add_to_online_queue(job_id, run_log, {
         id: sme,
         capture_datetime,
-        successful_acquisition: extracted.successful_acquisition,
         data_source: "mmb",
-        host_intervention: extracted.manual_intervention,
-        connection_error: extracted.message,
-        conn_err: isAccessFailure(extracted),
-        error_category: extracted.error_category,
+        // timed out -> never a success; MMB keeps its own conn_err rule
+        ...catchQueueRecord(extracted, timeout, { conn_err: isAccessFailure(extracted) }),
         phase: PHASE
       });
       return null;

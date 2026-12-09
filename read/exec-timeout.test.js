@@ -40,6 +40,8 @@ const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 const exec_hhm_data_grab = require("./exec-hhm_data_grab");
 const exec_list_dirs = require("./exec-list_dirs");
 const exec_phil_cv_data_grab = require("./exec-phil_cv_data_grab");
+const exec_remote_rsync = require("./exec-remote_rsync");
+const execRsync = require("../jobs/mmb/read/exec-rsync");
 
 const reset = () => {
   queued.online.length = 0;
@@ -262,6 +264,21 @@ test("catchQueueRecord: timeout replaces a file-level partial, keeps host_interv
   assert.equal(perm.host_intervention, true);
 });
 
+test("catchQueueRecord: timeout keeps a host-key / credentials match's own category", () => {
+  for (const cat of ["host_key_unknown", "host_key_changed", "key_exchange", "credentials"]) {
+    const r = catchQueueRecord(entry(cat), TIMEOUT);
+    assert.equal(r.error_category, cat);
+    assert.equal(r.host_intervention, true);
+    assert.equal(r.successful_acquisition, false);
+  }
+});
+
+test("catchQueueRecord: conn_err override (MMB's isAccessFailure rule)", () => {
+  assert.equal(catchQueueRecord(entry("credentials"), null, { conn_err: true }).conn_err, true);
+  assert.equal(catchQueueRecord(entry("credentials"), null).conn_err, false);
+  assert.equal(catchQueueRecord(entry("rsync_source_missing"), TIMEOUT, { conn_err: false }).conn_err, false);
+});
+
 test("catchQueueRecord: timeout keeps a connection match's own category", () => {
   const r = catchQueueRecord(entry("max_retries"), TIMEOUT);
   assert.equal(r.error_category, "max_retries");
@@ -284,4 +301,94 @@ test("exec_phil_cv_data_grab: hung transfer after a partial is not queued as a s
   assert.equal(queued.online[0].error_category, "hanging_exec");
   const ev = run_log.log_events.find((e) => e.type === "ERROR");
   assert.match(ev.err_msg, /^TIMED OUT \(exit 124, inner `timeout 1` in phil_cv_fake\.sh\): /);
+});
+
+// --- 5. MMB wrappers (alert.offline_mmb_conn) -----------------------------------
+
+const MISSING_THEN_HANG =
+  'echo "rsync: [sender] link_stat \\"/home/avante/x\\" failed: No such file or directory (2)" >&2\n' +
+  "timeout 1 sleep 10";
+
+test("exec_remote_rsync (Philips MRI): hung after a file-level error -> hanging_exec, not a success", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_fake.sh", MISSING_THEN_HANG);
+  const run_log = newRunLog();
+  const r = await exec_remote_rsync("job", run_log, "SMETEST1", script,
+    ["user", "10.0.0.1", "/tmp/x"], "2026-12-09 00:00:00");
+  assert.equal(r, null);
+  assert.equal(queued.redis.length, 0);
+  assert.equal(queued.online.length, 1);
+  assert.deepEqual(
+    { ...queued.online[0] },
+    {
+      id: "SMETEST1",
+      capture_datetime: "2026-12-09 00:00:00",
+      data_source: "mmb",
+      successful_acquisition: false,
+      host_intervention: false,
+      connection_error: "TIMED OUT (exit 124, inner `timeout 1` in rsync_fake.sh)",
+      conn_err: false,
+      error_category: "hanging_exec",
+      phase: "remote_rsync",
+    }
+  );
+  const ev = run_log.log_events.find((e) => e.type === "ERROR");
+  assert.match(ev.err_msg, /^TIMED OUT \(exit 124, inner `timeout 1` in rsync_fake\.sh\): /);
+  assert.equal(ev.note.timed_out, true);
+  assert.equal(ev.note.system_id, "SMETEST1"); // original note fields kept
+});
+
+test("exec_remote_rsync: hung on a host-key prompt keeps host_key_unknown (offline for MMB)", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_fake.sh",
+    "echo \"The authenticity of host '10.0.0.1' can't be established.\" >&2\ntimeout 1 sleep 10");
+  await exec_remote_rsync("job", newRunLog(), "SMETEST1", script,
+    ["user", "10.0.0.1", "/tmp/x"], "2026-12-09 00:00:00");
+  assert.equal(queued.online[0].error_category, "host_key_unknown");
+  assert.equal(queued.online[0].conn_err, true); // isAccessFailure, as before
+  assert.equal(queued.online[0].successful_acquisition, false);
+  assert.equal(queued.online[0].host_intervention, true);
+});
+
+test("exec_remote_rsync: no timeout -> record exactly as before (rsync_partial is a success)", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_fake.sh",
+    'echo "rsync error: some files/attrs were not transferred (see previous errors) (code 23)" >&2\nexit 23');
+  const run_log = newRunLog();
+  await exec_remote_rsync("job", run_log, "SMETEST1", script,
+    ["user", "10.0.0.1", "/tmp/x"], "2026-12-09 00:00:00");
+  assert.equal(queued.online[0].error_category, "rsync_partial");
+  assert.equal(queued.online[0].successful_acquisition, true);
+  assert.equal(queued.online[0].conn_err, false);
+  const ev = run_log.log_events.find((e) => e.type === "ERROR");
+  assert.doesNotMatch(ev.err_msg, /TIMED OUT/);
+  assert.equal(ev.note.timed_out, undefined);
+});
+
+test("execRsync (MMB): exit 124 after a file-level error -> hanging_exec, not a success", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_mmb_fake.sh", MISSING_THEN_HANG);
+  const run_log = newRunLog();
+  const r = await execRsync(run_log, "job", "SMETEST1", script,
+    ["SMETEST1", "v2.log", "/tmp/x.log", "10.0.0.1", "user"], "2026-12-09 00:00:00", false);
+  assert.equal(r, null);
+  assert.equal(queued.redis.length, 0);
+  assert.equal(queued.online[0].successful_acquisition, false);
+  assert.equal(queued.online[0].error_category, "hanging_exec");
+  assert.equal(queued.online[0].conn_err, false);
+  assert.equal(queued.online[0].phase, "remote_rsync");
+  const ev = run_log.log_events.find((e) => e.type === "ERROR");
+  assert.match(ev.err_msg, /^TIMED OUT \(exit 124, inner `timeout 1` in rsync_mmb_fake\.sh\): /);
+  assert.equal(ev.note.sme, "SMETEST1");
+});
+
+test("execRsync (MMB): credentials failure, no timeout -> unchanged (offline, manual)", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_mmb_fake.sh",
+    'echo "user@10.0.0.1: Permission denied (publickey,password)." >&2\nexit 255');
+  await execRsync(newRunLog(), "job", "SMETEST1", script,
+    ["SMETEST1", "v2.log", "/tmp/x.log", "10.0.0.1", "user"], "2026-12-09 00:00:00", false);
+  assert.equal(queued.online[0].error_category, "credentials");
+  assert.equal(queued.online[0].conn_err, true);
+  assert.equal(queued.online[0].successful_acquisition, false);
 });

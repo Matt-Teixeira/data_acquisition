@@ -12,7 +12,12 @@ const {
 } = require("../../../util/tools/connection_regex");
 
 const [addLogEvent] = require("../../../utils/logger/log");
-const { redactArgsForLog } = require("../../../util/log_shapes");
+const {
+  redactArgsForLog,
+  timeoutShape,
+  prefixErrorWith,
+} = require("../../../util/log_shapes");
+const { catchQueueRecord } = require("../../../util/tools/catch_queue_record");
 const {
   type: { I, W, E },
   tag: { cal, det, cat, seq, qaf }
@@ -50,6 +55,7 @@ const execRsync = async (
   };
   await addLogEvent(I, run_log, "execRsync", cal, note, null);
 
+  const exec_started = Date.now();
   try {
     const { stdout, stderr } = await execFile(rsyncShPath, rsyncShArgs);
 
@@ -85,7 +91,21 @@ const execRsync = async (
 
     return fileSizeAfterRsync;
   } catch (error) {
-    await addLogEvent(E, run_log, "execRsync", cat, { job_id, sme }, error);
+    // Timed out? Lead with that (err_msg + note.message), as the HHM wrappers
+    // do. rsync_mmb.sh has no coreutils `timeout` today, so exit 124 is rare
+    // here; the rule still holds if one is added.
+    const timeout = timeoutShape(error, {
+      elapsed_ms: Date.now() - exec_started,
+      script_path: rsyncShPath,
+    });
+    await addLogEvent(
+      E,
+      run_log,
+      "execRsync",
+      cat,
+      timeout ? { job_id, sme, ...timeout } : { job_id, sme },
+      timeout ? prefixErrorWith(error, timeout.message) : error
+    );
 
     // Classify against everything we have: error.message + stderr + stdout.
     const error_text = [error.message, error.stderr, error.stdout]
@@ -111,12 +131,9 @@ const execRsync = async (
         await add_to_online_queue(job_id, run_log, {
           id: sme,
           capture_datetime,
-          successful_acquisition: extracted.successful_acquisition,
           data_source: "mmb",
-          host_intervention: extracted.manual_intervention,
-          connection_error: extracted.message,
-          conn_err: extracted.connection_error,
-          error_category: extracted.error_category,
+          // timed out -> never a success (util/tools/catch_queue_record.js)
+          ...catchQueueRecord(extracted, timeout),
           phase: PHASE
         });
         return null;
@@ -137,12 +154,9 @@ const execRsync = async (
       await add_to_online_queue(job_id, run_log, {
         id: sme,
         capture_datetime,
-        successful_acquisition: extracted.successful_acquisition,
         data_source: "mmb",
-        host_intervention: extracted.manual_intervention,
-        connection_error: extracted.message,
-        conn_err: isAccessFailure(extracted),
-        error_category: extracted.error_category,
+        // timed out -> never a success; MMB keeps its own conn_err rule
+        ...catchQueueRecord(extracted, timeout, { conn_err: isAccessFailure(extracted) }),
         phase: PHASE
       });
       return null;
