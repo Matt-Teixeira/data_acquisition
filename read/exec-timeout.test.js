@@ -392,3 +392,73 @@ test("execRsync (MMB): credentials failure, no timeout -> unchanged (offline, ma
   assert.equal(queued.online[0].conn_err, true);
   assert.equal(queued.online[0].successful_acquisition, false);
 });
+
+// --- 4. MMB/demo hang backstop (outer coreutils `timeout` in execRsync) -------
+// rsync_mmb.sh has no overall limit of its own; execRsync wraps it. A silent
+// hang (ssh stuck before auth, a trickling transfer) must end at the outer
+// limit, kill the whole child tree, and take the same route as HHM: first
+// attempt -> ip:queue retry, retry -> online:queue failed as hanging_exec.
+
+const withMmbShellTimeout = async (s, fn) => {
+  const prev = process.env.MMB_RSYNC_SHELL_TIMEOUT_S;
+  process.env.MMB_RSYNC_SHELL_TIMEOUT_S = String(s);
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.MMB_RSYNC_SHELL_TIMEOUT_S;
+    else process.env.MMB_RSYNC_SHELL_TIMEOUT_S = prev;
+  }
+};
+const MMB_ARGS = ["SMETEST1", "v2.log", "/tmp/x.log", "10.0.0.1", "user"];
+
+test("execRsync (MMB): silent hang hits the outer limit, kills the tree, retries via ip:queue", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_mmb_fake.sh", "sleep 30");
+  const run_log = newRunLog();
+  const started = Date.now();
+  const r = await withMmbShellTimeout(1, () =>
+    execRsync(run_log, "job", "SMETEST1", script, MMB_ARGS, "2026-12-09 00:00:00", false));
+  assert.ok(Date.now() - started < 10_000, "grandchild sleep must die with the wrapper");
+  assert.equal(r, null);
+  assert.deepEqual(queued.redis, ["SMETEST1"]);
+  assert.deepEqual(queued.totalizer, ["SMETEST1"]);
+  assert.equal(queued.online.length, 0);
+  const ev = run_log.log_events.find((e) => e.type === "ERROR");
+  assert.match(ev.err_msg, /^TIMED OUT \(exit 124, outer timeout 1s\): /);
+  assert.equal(ev.note.timed_out, true);
+  assert.equal(ev.note.timeout_limit, "outer timeout 1s");
+  assert.equal(ev.note.sme, "SMETEST1");
+});
+
+test("execRsync (MMB): silent hang on the ip_reset retry -> failed, hanging_exec", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_mmb_fake.sh", "sleep 30");
+  await withMmbShellTimeout(1, () =>
+    execRsync(newRunLog(), "job", "SMETEST1", script, MMB_ARGS, "2026-12-09 00:00:00", false, true));
+  assert.equal(queued.redis.length, 0);
+  assert.equal(queued.online.length, 1);
+  assert.equal(queued.online[0].successful_acquisition, false);
+  assert.equal(queued.online[0].error_category, "hanging_exec");
+  assert.equal(queued.online[0].conn_err, true);
+});
+
+test("execRsync (MMB): outer limit after a missing file -> hanging_exec, never a success", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_mmb_fake.sh",
+    'echo "rsync: [sender] link_stat \\"/home/avante/x\\" failed: No such file or directory (2)" >&2\nsleep 30');
+  const run_log = newRunLog();
+  await withMmbShellTimeout(1, () =>
+    execRsync(run_log, "job", "SMETEST1", script, MMB_ARGS, "2026-12-09 00:00:00", false));
+  assert.equal(queued.online[0].successful_acquisition, false);
+  assert.equal(queued.online[0].error_category, "hanging_exec");
+  assert.match(queued.online[0].connection_error, /^TIMED OUT \(exit 124, outer timeout 1s\)$/);
+});
+
+test("execRsync (MMB): a normal pull still returns the file size under the wrapper", async () => {
+  reset();
+  const script = writeScript(tmpDir(), "rsync_mmb_fake.sh", 'printf "%s" 4242');
+  const r = await execRsync(newRunLog(), "job", "SMETEST1", script, MMB_ARGS, "2026-12-09 00:00:00", false);
+  assert.equal(r, 4242);
+  assert.equal(queued.online[0].successful_acquisition, true);
+  assert.equal(queued.online[0].error_category, null);
+});

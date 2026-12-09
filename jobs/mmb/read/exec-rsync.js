@@ -25,6 +25,19 @@ const {
 
 const PHASE = "remote_rsync";
 
+// Hang backstop. rsync --timeout=60 and ssh ServerAlive only catch a stall
+// once the transfer is up; nothing bounds the pull as a whole (ssh has no
+// ConnectTimeout, a trickling transfer never stalls). Every cron job holds a
+// `flock -n` lock, so one hung pull would silently skip every later run of
+// its job. Same two layers as read/exec-remote_rsync.js: coreutils `timeout`
+// fires first (exit 124); the Node backstop (SIGKILL) covers a child that
+// ignores TERM. 300s default: 14 days of demo_systems pulls maxed at 16s,
+// every MMB box but one at 121s (SME02583, up to 761s, not pulled by this
+// app since 2026-12-03 -- raise this if it comes back). Read per call so a
+// test or a one-off run can override it.
+const DEFAULT_MMB_RSYNC_SHELL_TIMEOUT_S = 300;
+const EXEC_MAX_BUFFER = 10 * 1024 * 1024;
+
 /*
 run_log,
 job_id,
@@ -55,9 +68,17 @@ const execRsync = async (
   };
   await addLogEvent(I, run_log, "execRsync", cal, note, null);
 
+  const shell_s =
+    Number(process.env.MMB_RSYNC_SHELL_TIMEOUT_S) ||
+    DEFAULT_MMB_RSYNC_SHELL_TIMEOUT_S;
+  const exec_ms = shell_s * 1000 + 30_000;
   const exec_started = Date.now();
   try {
-    const { stdout, stderr } = await execFile(rsyncShPath, rsyncShArgs);
+    const { stdout, stderr } = await execFile(
+      "timeout",
+      [`${shell_s}s`, rsyncShPath, ...rsyncShArgs],
+      { timeout: exec_ms, killSignal: "SIGKILL", maxBuffer: EXEC_MAX_BUFFER }
+    );
 
     const fileSizeAfterRsync = parseInt(stdout);
 
@@ -92,10 +113,11 @@ const execRsync = async (
     return fileSizeAfterRsync;
   } catch (error) {
     // Timed out? Lead with that (err_msg + note.message), as the HHM wrappers
-    // do. rsync_mmb.sh has no coreutils `timeout` today, so exit 124 is rare
-    // here; the rule still holds if one is added.
+    // do, naming the limit that fired.
     const timeout = timeoutShape(error, {
       elapsed_ms: Date.now() - exec_started,
+      shell_s,
+      exec_ms,
       script_path: rsyncShPath,
     });
     await addLogEvent(
@@ -162,8 +184,11 @@ const execRsync = async (
       return null;
     }
 
-    // execFile timeout (GNU timeout wrapper) - ambiguous outcome.
-    if (error.code === 124) {
+    // error.code === 124: coreutils `timeout` wrapper killed the child.
+    // error.killed === true: Node's execFile { timeout } option fired SIGKILL.
+    // Ambiguous outcome: first attempt retries via ip:queue (tunnel_reset),
+    // second lands failed as hanging_exec -- same as the HHM / Philips paths.
+    if (error.code === 124 || error.killed === true) {
       if (ip_reset) {
         await add_to_online_queue(job_id, run_log, {
           id: sme,
