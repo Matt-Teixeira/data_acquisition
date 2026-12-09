@@ -38,6 +38,25 @@ function isAccessFailure(entry) {
 }
 
 const connection_regexes = [
+  // -- Exec timeout (app-written, not child output) --
+  // Matches ONLY the prefix util/log_shapes.js timeoutShape() puts at the start
+  // of err_msg / note.message when an exec wrapper's child timed out (exit 124
+  // or Node SIGKILL). No equipment ever prints it, so in-app classification of
+  // raw stdout/stderr is unaffected; it exists for log readers (incident-engine
+  // syncs this file verbatim). FIRST so it beats the earlier, unrelated error a
+  // timed-out lftp leaves behind (e.g. "mget: Access failed: No such file").
+  // Flags mirror the exec wrappers' own hanging_exec online-queue record
+  // (conn_err: true -> offline_alert keeps capture_datetime, system reads offline).
+  {
+    connection_error: true,
+    extraction_error: false,
+    error_type: "connection",
+    error_category: "hanging_exec",
+    message: "exec timed out",
+    manual_intervention: false,
+    successful_acquisition: false,
+    re: /^TIMED OUT \((?:exit 124|SIGKILL), /m
+  },
   // -- Connectivity (network layer) --
   {
     connection_error: true,

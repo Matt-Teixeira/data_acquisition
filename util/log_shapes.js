@@ -105,6 +105,62 @@ const systemLogShape = (s) => {
   return out;
 };
 
+// Timeout attribution for the exec wrappers' CATCH paths. A timed-out child
+// often leaves an earlier, unrelated error in its output (e.g. an lftp mget
+// "No such file" before the hang), so the event read as that error. When the
+// exit is a timeout, say so FIRST and name which limit fired.
+//   killed === true -> Node's execFile backstop (SIGKILL after exec_ms)
+//   code === 124    -> coreutils `timeout`: the outer wrapper (shell_s) if the
+//                      run lasted that long, else a `timeout N` inside the script
+// Returns null when the error is not a timeout.
+const TIMEOUT_PREFIX = "TIMED OUT";
+const innerScriptTimeouts = (scriptPath) => {
+  try {
+    const src = require("fs").readFileSync(scriptPath, "utf8");
+    // The coreutils COMMAND only: not lftp settings like `set net:timeout 10`.
+    const vals = [
+      ...src.matchAll(/^[^#\n]*?(?:^|[\s;|&(])timeout\s+(\d+)s?(?=\s)/gm),
+    ].map((m) => m[1]);
+    return [...new Set(vals)];
+  } catch {
+    return [];
+  }
+};
+const timeoutShape = (error, { elapsed_ms, shell_s, exec_ms, script_path } = {}) => {
+  if (!error || !(error.code === 124 || error.killed === true)) return null;
+  let timeout_limit;
+  if (error.killed === true) {
+    timeout_limit = `node execFile backstop ${exec_ms}ms`;
+  } else if (typeof elapsed_ms === "number" && elapsed_ms >= shell_s * 1000 - 2000) {
+    timeout_limit = `outer timeout ${shell_s}s`;
+  } else {
+    const name = script_path ? require("path").basename(script_path) : "script";
+    const inner = script_path ? innerScriptTimeouts(script_path) : [];
+    timeout_limit = inner.length
+      ? `inner \`timeout ${inner.join("|")}\` in ${name}`
+      : `inner timeout in ${name}`;
+  }
+  // message stays free of run-varying numbers so it fingerprints stably;
+  // elapsed time rides in its own field.
+  const how = error.killed === true ? "SIGKILL" : "exit 124";
+  const message = `${TIMEOUT_PREFIX} (${how}, ${timeout_limit})`;
+  const elapsed_s = typeof elapsed_ms === "number" ? Math.round(elapsed_ms / 1000) : null;
+  return { timed_out: true, timeout_limit, elapsed_s, message };
+};
+// Copy of a (scrubbed) error whose message/stack lead with the timeout text, so
+// the logger's err_msg (= stack) states the real cause. Never mutates `err`.
+const prefixErrorWith = (err, text) => {
+  if (!err || !text) return err;
+  const base = typeof err === "object" ? err : { message: String(err) };
+  return {
+    ...base,
+    code: base.code,
+    killed: base.killed,
+    message: `${text}: ${base.message ?? ""}`,
+    stack: `${text}: ${base.stack ?? base.message ?? ""}`,
+  };
+};
+
 module.exports = {
   redactArgsForLog,
   secretsFromArgs,
@@ -112,4 +168,7 @@ module.exports = {
   redactError,
   truncateStream,
   systemLogShape,
+  timeoutShape,
+  prefixErrorWith,
+  TIMEOUT_PREFIX,
 };

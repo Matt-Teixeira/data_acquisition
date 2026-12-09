@@ -16,6 +16,8 @@ const {
   scrubSecrets,
   redactError,
   truncateStream,
+  timeoutShape,
+  prefixErrorWith,
 } = require("../util/log_shapes");
 const {
   type: { I, W, E },
@@ -55,11 +57,12 @@ const exec_list_dirs = async (
   // at every sink it reaches (console, run log, DB, alert table).
   const secrets = secretsFromArgs(args);
 
+  const exec_started = Date.now();
+  const resolvedExecMs = Math.max(
+    EXEC_TIMEOUT_MS,
+    SHELL_TIMEOUT_S * 1000 + 30_000
+  );
   try {
-    const resolvedExecMs = Math.max(
-      EXEC_TIMEOUT_MS,
-      SHELL_TIMEOUT_S * 1000 + 30_000
-    );
     const { stdout, stderr } = await execFile(
       "timeout",
       [`${SHELL_TIMEOUT_S}s`, path, ...args],
@@ -103,9 +106,13 @@ const exec_list_dirs = async (
 
     // TEST stderr FOR CONNECTIVITY
     if (extracted_stderr?.connection_error) {
+      // message/error_category: the matched cause, so readers that do not
+      // parse stderr (incident-engine) can still classify this warning.
       let note = {
         job_id: job_id,
         system_id: system.id,
+        message: extracted_stderr.message,
+        error_category: extracted_stderr.error_category,
         stdout,
         stderr
       };
@@ -170,6 +177,16 @@ const exec_list_dirs = async (
       stdout: truncateStream(safe.stdout),
       stderr: truncateStream(safe.stderr),
     };
+    // Timed out? Lead with that (err_msg + note.message): the child's output
+    // may hold an earlier, unrelated error that would otherwise read as the cause.
+    const timeout = timeoutShape(error, {
+      elapsed_ms: Date.now() - exec_started,
+      shell_s: SHELL_TIMEOUT_S,
+      exec_ms: resolvedExecMs,
+      script_path: path,
+    });
+    if (timeout) Object.assign(catch_note, timeout);
+    const logged_err = timeout ? prefixErrorWith(safe, timeout.message) : safe;
     console.log("\n*********** Catch Error *****************");
     console.log(safe);
 
@@ -196,7 +213,7 @@ const exec_list_dirs = async (
         "exec_list_dirs",
         cat,
         catch_note,
-        safe
+        logged_err
       );
 
       // IF IP RESET, JUST SEND TO QUEUE TO NOT RUN RESET AGAIN
@@ -230,6 +247,21 @@ const exec_list_dirs = async (
     // error.code === 124: coreutils `timeout` wrapper killed the child.
     // error.killed === true: Node's execFile { timeout } option fired SIGKILL.
     if (error.code === 124 || error.killed === true) {
+      // Breadcrumb (was silent here): same shape as exec_hhm_data_grab's.
+      await addLogEvent(
+        W,
+        run_log,
+        "exec_list_dirs",
+        cat,
+        {
+          ...catch_note,
+          error_category: "hanging_exec",
+          reason: error.killed
+            ? "execFile-timeout-SIGKILL"
+            : "coreutils-timeout-124",
+        },
+        logged_err
+      );
       if (ip_reset) {
         await add_to_online_queue(job_id, run_log, {
           id: system.id,
@@ -262,7 +294,7 @@ const exec_list_dirs = async (
       "exec_list_dirs",
       cat,
       catch_note,
-      safe
+      logged_err
     );
     await add_to_online_queue(job_id, run_log, {
       id: system.id,

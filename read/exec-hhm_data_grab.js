@@ -26,6 +26,8 @@ const {
   scrubSecrets,
   redactError,
   truncateStream,
+  timeoutShape,
+  prefixErrorWith,
 } = require("../util/log_shapes");
 
 const PHASE = "grab";
@@ -96,6 +98,7 @@ const exec_hhm_data_grab = async (
   const timer_label = `exec.${system.id}`;
   startTimer(run_log, timer_label);
   try {
+  const exec_started = Date.now();
   try {
     const { stdout, stderr } = await execFile(
       "timeout",
@@ -222,6 +225,16 @@ const exec_hhm_data_grab = async (
       stdout: truncateStream(safe.stdout),
       stderr: truncateStream(safe.stderr),
     };
+    // Timed out? Lead with that (err_msg + note.message): the child's output
+    // may hold an earlier, unrelated error that would otherwise read as the cause.
+    const timeout = timeoutShape(error, {
+      elapsed_ms: Date.now() - exec_started,
+      shell_s: resolvedShellS,
+      exec_ms: resolvedExecMs,
+      script_path: execPath,
+    });
+    if (timeout) Object.assign(catch_note, timeout);
+    const logged_err = timeout ? prefixErrorWith(safe, timeout.message) : safe;
     console.log("\n*********** Catch Error *****************");
     console.log(safe);
 
@@ -248,7 +261,7 @@ const exec_hhm_data_grab = async (
         "exec_hhm_data_grab",
         cat,
         catch_note,
-        safe
+        logged_err
       );
 
       // IF IP RESET, JUST SEND TO QUEUE TO NOT RUN RESET AGAIN
@@ -300,7 +313,7 @@ const exec_hhm_data_grab = async (
             ? "execFile-timeout-SIGKILL"
             : "coreutils-timeout-124",
         },
-        safe
+        logged_err
       );
       if (ip_reset) {
         await add_to_online_queue(job_id, run_log, {
@@ -334,7 +347,7 @@ const exec_hhm_data_grab = async (
       "exec_hhm_data_grab",
       cat,
       catch_note,
-      safe
+      logged_err
     );
     await add_to_online_queue(job_id, run_log, {
       id: system.id,
