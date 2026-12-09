@@ -6,20 +6,117 @@
 #
 # Flow:
 #   1. Clean-tree guard      — refuse to release a dirty tree (untracked counts)
-#   2. Mirror via tar-pipe   — working tree -> $DEST, with excludes
+#   1b. Running-job guard    — refuse while a container uses $DEST or a job
+#                              lock is held; hold the job locks until exit
+#   2. Mirror via tar-pipe   — working tree -> $DEST, with excludes (the wipe
+#                              keeps compose mountpoint dirs, emptied)
 #   3. Transform .env        — apply #RELEASE:KEY=VALUE, strip markers
 #   4. Stamp RELEASE_SHA     — + RELEASE_AT, into the DEPLOYED .env only (idempotent)
 #   5. chown + build as svc  — image becomes data-acqu:svc
 set -euo pipefail
 
+# =============================================================================
+# Running-job guard + mountpoint-safe wipe. SELF-CONTAINED so other apps can
+# copy this block: it needs only bash, docker, flock and find.
+# Why (2026-12-09 13:30:11): a release started the minute demo_systems ran. The
+# wipe deleted $DEST/files, the host directory the running container had
+# /opt/resources/acqu_files bind-mounted onto; deleting a mountpoint detaches
+# that mount, so the run wrote 380 MB into the release dir and failed 21 systems.
+# Tests: build-release.test.js (sources this file; see the return below).
+# =============================================================================
+SUDO="${SUDO-sudo}"   # tests set SUDO="" to run without root
+DOCKER="${DOCKER:-docker}"
+
+# Print "name (image)" for every running container with a mount whose host
+# source is $1 or lies under it. Returns 2 if docker cannot be queried.
+containers_using_dir() {
+    local dest="${1%/}" ids docker_cmd="$DOCKER"
+    if ! ids="$($docker_cmd ps -q 2>/dev/null)"; then
+        docker_cmd="${SUDO:+$SUDO }$DOCKER"
+        ids="$($docker_cmd ps -q 2>/dev/null)" || return 2
+    fi
+    [ -n "$ids" ] || return 0
+    # A container can exit between ps and inspect; inspect still prints the rest.
+    # shellcheck disable=SC2086
+    { $docker_cmd inspect --format \
+        '{{.Name}}{{"\t"}}{{.Config.Image}}{{range .Mounts}}{{"\t"}}{{.Source}}{{end}}' \
+        $ids 2>/dev/null || true; } |
+    awk -F'\t' -v d="$dest" '{
+        for (i = 3; i <= NF; i++)
+            if ($i == d || index($i, d "/") == 1) {
+                n = $1; sub(/^\//, "", n); print n " (" $2 ")"; break
+            }
+    }'
+}
+
+# Take every existing per-job cron lock (the crontab runs each job under
+# `flock -n <lock>`, so a held lock means that job is running) and HOLD them
+# until this script exits: cron then skips, rather than starts, those jobs
+# mid-release. Busy locks go to BUSY_LOCKS. Globs only EXISTING lock files; a
+# job whose lock file was never created is not held.
+# NOTE: call it directly, never inside $(...): a subshell would take the locks
+# and release them again the moment it exits.
+JOB_LOCK_FDS=()
+BUSY_LOCKS=()
+hold_job_locks() {
+    local glob="$1" f fd
+    for f in $glob; do
+        [ -e "$f" ] || continue
+        if ! exec {fd}<"$f"; then BUSY_LOCKS+=("$f (unreadable)"); continue; fi
+        if flock -n "$fd"; then
+            JOB_LOCK_FDS+=("$fd")
+        else
+            BUSY_LOCKS+=("$f")
+            exec {fd}<&-
+        fi
+    done
+}
+
+# Remove everything under $1 except node_modules and the mountpoint dirs given
+# as $2.. (relative paths). Mountpoint dirs and their parents are KEPT (their
+# other contents removed): deleting one would detach a running container's
+# bind mount. A mountpoint dir's own contents are cleared: on the host they are
+# only what sits underneath the mount (e.g. a stray write after a detach).
+wipe_dest_keep_mountpoints() {
+    local dest="${1%/}"; shift
+    local keep=("$@")
+    _wipe_dir() {
+        local dir="$1" child rel k recurse
+        while IFS= read -r -d '' child; do
+            rel="${child#"$dest"/}"
+            [ "$rel" = node_modules ] && continue
+            recurse=0
+            for k in "${keep[@]}"; do
+                if [ "$rel" = "$k" ] || [ "${k#"$rel"/}" != "$k" ]; then recurse=1; break; fi
+            done
+            if [ "$recurse" = 1 ] && [ -d "$child" ] && [ ! -L "$child" ]; then
+                _wipe_dir "$child"
+            else
+                $SUDO rm -rf -- "$child"
+            fi
+        done < <($SUDO find "$dir" -mindepth 1 -maxdepth 1 -print0)
+    }
+    _wipe_dir "$dest"
+    for k in "${keep[@]}"; do $SUDO mkdir -p "$dest/$k"; done
+}
+
+# Sourced (by the tests)? Stop here: definitions only, nothing runs.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
+# =============================================================================
+
 SRC="$(cd "$(dirname "$0")" && pwd)"
 RELEASE_USER="svc"
 ALLOW_DIRTY="${ALLOW_DIRTY:-0}"
+ALLOW_RUNNING="${ALLOW_RUNNING:-0}"
+# Compose bind-mount targets inside /workspace (= $DEST): see docker-compose.yaml
+# app_tools volumes. The wipe must never delete these directories.
+MOUNTPOINT_DIRS=(files utils/logger/logs)
 
 for arg in "$@"; do
     case "$arg" in
         --allow-dirty) ALLOW_DIRTY=1 ;;
-        *) echo "ERROR: unknown argument '$arg' (only --allow-dirty is accepted)"; exit 1 ;;
+        --allow-running) ALLOW_RUNNING=1 ;;
+        *) echo "ERROR: unknown argument '$arg' (accepted: --allow-dirty, --allow-running)"; exit 1 ;;
     esac
 done
 
@@ -65,6 +162,34 @@ if [ "$DEST" = "$SRC" ]; then
     exit 1
 fi
 
+# --- 1b. Running-job guard (BEFORE anything touches $DEST) -------------------
+# Locks first: once held, cron can no longer START a job, so the container
+# check below cannot be raced by a job launching in between.
+hold_job_locks "/tmp/${APP_NAME}.*.lock"
+users="" ; docker_ok=1
+users="$(containers_using_dir "$DEST")" || docker_ok=0
+if [ "${#BUSY_LOCKS[@]}" -gt 0 ] || [ -n "$users" ] || [ "$docker_ok" = 0 ]; then
+    if [ -n "$users" ]; then
+        echo "Running containers using $DEST:"
+        printf '%s\n' "$users" | sed 's/^/    /'
+    fi
+    if [ "${#BUSY_LOCKS[@]}" -gt 0 ]; then
+        echo "Job locks held (job running):"
+        printf '    %s\n' "${BUSY_LOCKS[@]}"
+    fi
+    if [ "$docker_ok" = 0 ]; then
+        echo "Cannot query docker, so cannot tell whether a job is running."
+    fi
+    if [ "$ALLOW_RUNNING" = "1" ]; then
+        echo "WARNING: releasing anyway (--allow-running). Mountpoint dirs are kept, but"
+        echo "         running jobs will still see their code replaced under them."
+    else
+        echo "ERROR: a $APP_NAME job is running — refusing to release. Wait for it to"
+        echo "       finish, or pass --allow-running if you are sure."
+        exit 1
+    fi
+fi
+
 echo "==> releasing $APP_NAME  commit: $GIT_SHA  ->  $DEST"
 
 # --- 2. Wipe + tar-pipe mirror -----------------------------------------------
@@ -75,7 +200,7 @@ echo "==> releasing $APP_NAME  commit: $GIT_SHA  ->  $DEST"
 # NOTE: '*-log.*.json' is deliberately narrow — a bare '*.json' would strip
 # package.json / package-lock.json and break the release build.
 sudo mkdir -p "$DEST"
-sudo find "$DEST" -mindepth 1 -maxdepth 1 ! -name node_modules -exec rm -rf {} +
+wipe_dest_keep_mountpoints "$DEST" "${MOUNTPOINT_DIRS[@]}"
 sudo tar -C "$SRC" \
     --exclude='./node_modules' \
     --exclude='*/node_modules' \
