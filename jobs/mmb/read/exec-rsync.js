@@ -17,6 +17,7 @@ const {
   timeoutShape,
   prefixErrorWith,
 } = require("../../../util/log_shapes");
+const { logSlowPull } = require("../../../util/slow_pull");
 const { catchQueueRecord } = require("../../../util/tools/catch_queue_record");
 const {
   type: { I, W, E },
@@ -82,6 +83,11 @@ const execRsync = async (
 
     const fileSizeAfterRsync = parseInt(stdout);
 
+    // Finished on its own but near its limit? (log event only)
+    await logSlowPull(run_log, "execRsync", { job_id, system_id: sme }, {
+      elapsed_ms: Date.now() - exec_started, shell_s, exec_ms, script_path: rsyncShPath,
+    });
+
     await addLogEvent(I, run_log, "execRsync", det, {
       job_id,
       sme,
@@ -120,6 +126,12 @@ const execRsync = async (
       exec_ms,
       script_path: rsyncShPath,
     });
+    // Finished on its own but near its limit? (log event only)
+    if (!timeout) {
+      await logSlowPull(run_log, "execRsync", { job_id, system_id: sme }, {
+        elapsed_ms: Date.now() - exec_started, shell_s, exec_ms, script_path: rsyncShPath,
+      });
+    }
     await addLogEvent(
       E,
       run_log,

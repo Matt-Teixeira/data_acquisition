@@ -19,6 +19,7 @@ const {
   timeoutShape,
   prefixErrorWith,
 } = require("../util/log_shapes");
+const { logSlowPull } = require("../util/slow_pull");
 const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 const {
   type: { I, W, E },
@@ -73,6 +74,11 @@ const exec_list_dirs = async (
         maxBuffer: EXEC_MAX_BUFFER,
       }
     );
+
+    // Finished on its own but near its limit? (log event only)
+    await logSlowPull(run_log, "exec_list_dirs", { job_id, system_id: system.id }, {
+      elapsed_ms: Date.now() - exec_started, shell_s: SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: path,
+    });
 
     const extracted_stderr = extractConnectionError(stderr, connection_regexes);
     const extracted_stdout = extractConnectionError(stdout, connection_regexes);
@@ -186,6 +192,12 @@ const exec_list_dirs = async (
       exec_ms: resolvedExecMs,
       script_path: path,
     });
+    // Finished on its own but near its limit? (log event only)
+    if (!timeout) {
+      await logSlowPull(run_log, "exec_list_dirs", { job_id, system_id: system.id }, {
+        elapsed_ms: Date.now() - exec_started, shell_s: SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: path,
+      });
+    }
     if (timeout) Object.assign(catch_note, timeout);
     const logged_err = timeout ? prefixErrorWith(safe, timeout.message) : safe;
     console.log("\n*********** Catch Error *****************");

@@ -28,7 +28,9 @@ const {
   truncateStream,
   timeoutShape,
   prefixErrorWith,
+  pullBudget,
 } = require("../util/log_shapes");
+const { logSlowPull } = require("../util/slow_pull");
 const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 
 const PHASE = "grab";
@@ -98,8 +100,8 @@ const exec_hhm_data_grab = async (
 
   const timer_label = `exec.${system.id}`;
   startTimer(run_log, timer_label);
-  try {
   const exec_started = Date.now();
+  try {
   try {
     const { stdout, stderr } = await execFile(
       "timeout",
@@ -127,6 +129,11 @@ const exec_hhm_data_grab = async (
     };
 
     await addLogEvent(I, run_log, "exec_hhm_data_grab", det, note, null);
+
+    // Finished on its own but near its limit? (log event only)
+    await logSlowPull(run_log, "exec_hhm_data_grab", { job_id, system_id: system.id }, {
+      elapsed_ms: Date.now() - exec_started, shell_s: resolvedShellS, exec_ms: resolvedExecMs, script_path: execPath,
+    });
 
     const extracted_stderr = extractConnectionError(stderr, connection_regexes);
     const extracted_stdout = extractConnectionError(stdout, connection_regexes);
@@ -234,6 +241,12 @@ const exec_hhm_data_grab = async (
       exec_ms: resolvedExecMs,
       script_path: execPath,
     });
+    // Finished on its own but near its limit? (log event only)
+    if (!timeout) {
+      await logSlowPull(run_log, "exec_hhm_data_grab", { job_id, system_id: system.id }, {
+        elapsed_ms: Date.now() - exec_started, shell_s: resolvedShellS, exec_ms: resolvedExecMs, script_path: execPath,
+      });
+    }
     if (timeout) Object.assign(catch_note, timeout);
     const logged_err = timeout ? prefixErrorWith(safe, timeout.message) : safe;
     console.log("\n*********** Catch Error *****************");
@@ -367,6 +380,8 @@ const exec_hhm_data_grab = async (
     await endTimer(run_log, timer_label, {
       sme: system.id,
       host_ip: system.host_ip,
+      // share of the limit that would cut this pull (trend without a WARN)
+      ...pullBudget({ elapsed_ms: Date.now() - exec_started, shell_s: resolvedShellS, exec_ms: resolvedExecMs, script_path: execPath }),
     });
   }
 };

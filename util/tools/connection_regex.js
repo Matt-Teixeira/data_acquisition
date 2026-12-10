@@ -57,6 +57,23 @@ const connection_regexes = [
     successful_acquisition: false,
     re: /^TIMED OUT \((?:exit 124|SIGKILL), /m
   },
+  // -- Slow pull (app-written, not child output) --
+  // Matches ONLY the prefix util/log_shapes.js slowPullShape() puts at the
+  // start of note.message when a pull FINISHED on its own but used >= the
+  // SLOW_PULL_WARN_PCT share (default 75%) of the limit that would cut it:
+  // data was acquired, the link is slow. Logged as a WARN event only, never a
+  // queue record. connection_error MUST stay false: isAccessFailure() would
+  // turn true and offline_alert would mark a working system offline.
+  {
+    connection_error: false,
+    extraction_error: false,
+    error_type: "connection",
+    error_category: "slow_pull",
+    message: "pull finished near its time limit (slow link)",
+    manual_intervention: false,
+    successful_acquisition: true,
+    re: /^SLOW PULL \(over \d+(?:\.\d+)?% of limit, /m
+  },
   // -- Connectivity (network layer) --
   {
     connection_error: true,

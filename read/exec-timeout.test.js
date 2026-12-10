@@ -90,7 +90,11 @@ test("hanging_exec entry is first and matches only the app-written prefix", () =
 });
 
 test("routing unchanged: raw child output classifies exactly as before the new entry", () => {
-  const before = connection_regexes.slice(1); // the table as it was
+  // the table as it was: without the app-written entries (hanging_exec, slow_pull)
+  const before = connection_regexes.filter(
+    (e) => !["hanging_exec", "slow_pull"].includes(e.error_category)
+  );
+  assert.equal(before.length, connection_regexes.length - 2);
   for (const text of CHILD_OUTPUTS) {
     assert.equal(
       extractConnectionError(text, connection_regexes),

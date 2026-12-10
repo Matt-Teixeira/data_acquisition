@@ -16,6 +16,7 @@ const {
   timeoutShape,
   prefixErrorWith,
 } = require("../util/log_shapes");
+const { logSlowPull } = require("../util/slow_pull");
 const { catchQueueRecord } = require("../util/tools/catch_queue_record");
 const {
   type: { I, W, E },
@@ -73,6 +74,11 @@ const exec_remote_rsync = async (
       connection_regexes
     );
 
+    // Finished on its own but near its limit? (log event only)
+    await logSlowPull(run_log, "exec_remote_rsync", { job_id, system_id: sme }, {
+      elapsed_ms: Date.now() - exec_started, shell_s: RSYNC_SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: rsyncShPath,
+    });
+
     // Success-path breadcrumb. Pre-fix this function only logged on CATCH,
     // so a successful rsync invocation was invisible in the JSON log — only
     // the downstream add_to_online_queue event hinted that it ran. Pattern
@@ -109,6 +115,12 @@ const exec_remote_rsync = async (
       exec_ms: resolvedExecMs,
       script_path: rsyncShPath,
     });
+    // Finished on its own but near its limit? (log event only)
+    if (!timeout) {
+      await logSlowPull(run_log, "exec_remote_rsync", { job_id, system_id: sme }, {
+        elapsed_ms: Date.now() - exec_started, shell_s: RSYNC_SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: rsyncShPath,
+      });
+    }
     await addLogEvent(
       E,
       run_log,
