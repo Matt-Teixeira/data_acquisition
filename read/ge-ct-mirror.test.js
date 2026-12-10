@@ -41,7 +41,7 @@ const box = () => {
   };
   const args = ["10.0.0.1", "user", "pw", local];
   const run = () => spawnSync(script, args, { encoding: "utf8" });
-  const runAsync = () => spawn(script, args, { detached: true, stdio: "ignore" });
+  const runAsync = () => spawn(script, args, { stdio: "ignore" });
   const loc = (name) => nodePath.join(local, name);
   const read = (name) => fs.readFileSync(loc(name), "utf8");
   const ino = (name) => fs.statSync(loc(name)).ino;
@@ -120,32 +120,74 @@ test("unchanged files are not transferred again; grown, rotated and truncated on
   assert.equal(b.ls().filter((f) => /~\d+~$|^\.in\./.test(f)).length, 0);
 });
 
-test("a run cut off mid-transfer keeps the previous complete file; the next run completes it", async () => {
-  const b = box();
-  b.put("var/log/messages.1", "old-complete\n", OLD);
-  b.run();
-  assert.equal(b.read("messages.1"), "old-complete\n");
-
-  // A large changed file, and kill the pull while it is being written.
-  const big = nodePath.join(b.remote, "var/log/messages.1");
-  const fd = fs.openSync(big, "w");
-  const chunk = Buffer.alloc(1 << 20, 0x61);
-  for (let i = 0; i < 300; i++) fs.writeSync(fd, chunk);
-  fs.closeSync(fd);
-  const child = b.runAsync();
-  const tmp = b.loc(".in.messages.1");
-  const deadline = Date.now() + 20_000;
-  while (!fs.existsSync(tmp) && Date.now() < deadline) {
+// Children of `pid`, from /proc (no pgrep needed).
+const childrenOf = (pid) =>
+  fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).flatMap((d) => {
+    try {
+      const stat = fs.readFileSync(`/proc/${d}/stat`, "utf8");
+      const [, comm, rest] = stat.match(/^\d+ \((.*)\) (.*)$/s);
+      return Number(rest.split(" ")[1]) === pid ? [{ pid: Number(d), comm }] : [];
+    } catch {
+      return []; // exited while scanning
+    }
+  });
+const waitFor = async (pred, what, ms = 20_000) => {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const v = pred();
+    if (v) return v;
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 2));
   }
-  assert.ok(fs.existsSync(tmp), "transfer goes to a temp name first");
-  process.kill(-child.pid, "SIGKILL"); // the whole group, as `timeout` does
-  await new Promise((r) => child.on("exit", r));
+};
 
-  assert.equal(b.read("messages.1"), "old-complete\n", "real name never truncated");
-  assert.equal(b.ls().filter((f) => /~\d+~$/.test(f)).length, 0, "no ~timestamp~ backups");
+// Cut a pull off mid-transfer. GNU `timeout` (no --foreground) moves itself
+// and lftp into their own process group, so signalling the bash script's
+// group would orphan them. Signal the process that production's cut-off
+// reaches instead, then wait for the script: it exits only after `timeout`
+// has reaped lftp, so nothing is still writing when the test looks.
+//   via "timeout": SIGTERM to `timeout`, which forwards it to lftp -- what
+//                  production's `timeout 240` does.
+//   via "lftp":    SIGKILL to lftp itself -- a hard kill, no cleanup at all.
+const BIG = 300 << 20;
+for (const [via, signal] of [["timeout", "SIGTERM"], ["lftp", "SIGKILL"]]) {
+  test(`a run cut off mid-transfer (${signal} to ${via}) keeps the previous complete file; the next run completes it`, async () => {
+    const b = box();
+    b.put("var/log/messages.1", "old-complete\n", OLD);
+    ok(b.run());
+    assert.equal(b.read("messages.1"), "old-complete\n");
 
-  ok(b.run());
-  assert.equal(fs.statSync(b.loc("messages.1")).size, 300 << 20);
-  assert.ok(!fs.existsSync(tmp), "temp file renamed into place");
-});
+    const big = nodePath.join(b.remote, "var/log/messages.1");
+    const fd = fs.openSync(big, "w");
+    const chunk = Buffer.alloc(1 << 20, 0x61);
+    for (let i = 0; i < BIG >> 20; i++) fs.writeSync(fd, chunk);
+    fs.closeSync(fd);
+
+    const child = b.runAsync();
+    const exited = new Promise((r) => child.on("exit", r));
+    const tmp = b.loc(".in.messages.1");
+    const timeoutProc = await waitFor(
+      () => childrenOf(child.pid).find((c) => c.comm === "timeout"), "timeout");
+    const lftp = await waitFor(
+      () => childrenOf(timeoutProc.pid).find((c) => c.comm === "lftp"), "lftp");
+    // Started = bytes landing anywhere (temp name, or the real name if a
+    // regression wrote there directly).
+    const size = (p) => (fs.existsSync(p) ? fs.statSync(p).size : 0);
+    const real = b.loc("messages.1");
+    await waitFor(() => size(tmp) > 0 || size(real) !== "old-complete\n".length,
+      "transfer to start");
+    process.kill(via === "timeout" ? timeoutProc.pid : lftp.pid, signal);
+    await exited;
+    assert.ok(!fs.existsSync(`/proc/${lftp.pid}`), "lftp is gone before the re-run");
+
+    assert.equal(b.read("messages.1"), "old-complete\n", "real name never truncated");
+    // Really cut off: a partial temp file.
+    const partial = size(tmp);
+    assert.ok(partial > 0 && partial < BIG, `cut off mid-transfer (${partial} of ${BIG} bytes)`);
+    assert.equal(b.ls().filter((f) => /~\d+~$/.test(f)).length, 0, "no ~timestamp~ backups");
+
+    ok(b.run());
+    assert.equal(fs.statSync(b.loc("messages.1")).size, BIG);
+    assert.ok(!fs.existsSync(tmp), "temp file renamed into place");
+  });
+}
