@@ -22,6 +22,7 @@ timeout 240 lftp -c "set sftp:connect-program 'ssh -a -x \
     -oKexAlgorithms=+diffie-hellman-group1-sha1 \
     -oHostKeyAlgorithms=+ssh-rsa \
     -oPubkeyAcceptedAlgorithms=+ssh-rsa \
+    -oCompression=yes \
     -oConnectTimeout=10 \
     -oServerAliveInterval=10 \
     -oServerAliveCountMax=6';
