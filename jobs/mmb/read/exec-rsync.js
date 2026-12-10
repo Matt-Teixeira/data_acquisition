@@ -83,10 +83,7 @@ const execRsync = async (
 
     const fileSizeAfterRsync = parseInt(stdout);
 
-    // Finished on its own but near its limit? (log event only)
-    await logSlowPull(run_log, "execRsync", { job_id, system_id: sme }, {
-      elapsed_ms: Date.now() - exec_started, shell_s, exec_ms, script_path: rsyncShPath,
-    });
+    const pull_elapsed_ms = Date.now() - exec_started;
 
     await addLogEvent(I, run_log, "execRsync", det, {
       job_id,
@@ -101,6 +98,15 @@ const execRsync = async (
       [stdout, stderr].filter(Boolean).join("\n"),
       connection_regexes
     );
+
+    // Succeeded, but near its limit? (log event only.) Success ONLY: rsync can
+    // exit 0 on a failed transfer, and the classifier reads slow_pull as
+    // "data was acquired" -- so skip when the output classifies as a failure.
+    if (!extracted || extracted.successful_acquisition) {
+      await logSlowPull(run_log, "execRsync", { job_id, system_id: sme }, {
+        elapsed_ms: pull_elapsed_ms, shell_s, exec_ms, script_path: rsyncShPath,
+      });
+    }
 
     if (capture_datetime !== "ip_reset") {
       await add_to_online_queue(job_id, run_log, {
@@ -126,12 +132,6 @@ const execRsync = async (
       exec_ms,
       script_path: rsyncShPath,
     });
-    // Finished on its own but near its limit? (log event only)
-    if (!timeout) {
-      await logSlowPull(run_log, "execRsync", { job_id, system_id: sme }, {
-        elapsed_ms: Date.now() - exec_started, shell_s, exec_ms, script_path: rsyncShPath,
-      });
-    }
     await addLogEvent(
       E,
       run_log,

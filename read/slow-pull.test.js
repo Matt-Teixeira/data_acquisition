@@ -26,6 +26,7 @@ stubModule("../redis", {
   add_to_redis_queue: async (_j, _r, sys) => void queued.redis.push(sys.id),
   add_system_reset_totalizer: async (_j, _r, rec) =>
     void queued.totalizer.push(rec.id),
+  update_last_dir_date: async () => {},
 });
 
 const {
@@ -42,6 +43,9 @@ const {
 } = require("../util/tools/connection_regex");
 const exec_hhm_data_grab = require("./exec-hhm_data_grab");
 const execRsync = require("../jobs/mmb/read/exec-rsync");
+const exec_list_dirs = require("./exec-list_dirs");
+const exec_phil_cv_data_grab = require("./exec-phil_cv_data_grab");
+const exec_remote_rsync = require("./exec-remote_rsync");
 
 const reset = () => {
   queued.online.length = 0;
@@ -234,14 +238,16 @@ test("exec_hhm_data_grab: SLOW_PULL_WARN_PCT=99 silences the same slow pull", as
   assert.equal(slowEvents(r.run_log).length, 0);
 });
 
-test("exec_hhm_data_grab: a slow NON-timeout failure warns too; its record is unchanged", async () => {
+test("exec_hhm_data_grab: a slow NON-timeout failure does NOT warn (no false 'data acquired'); record unchanged", async () => {
   const body = (sleep) =>
     `timeout 2 sleep ${sleep}\necho "mget: Access failed: No such file (x)" >&2\nexit 1`;
   const fast = await hhmRun(body(0));
   const slow = await hhmRun(body(1.7));
-  assert.equal(slowEvents(slow.run_log).length, 1);
+  assert.equal(slowEvents(slow.run_log).length, 0);
   assert.deepEqual(slow.record, fast.record);
   assert.equal(slow.record.error_category, "file_missing_partial");
+  // the failure is still logged, as before
+  assert.ok(slow.run_log.log_events.some((e) => e.type === "ERROR" && e.func === "exec_hhm_data_grab"));
 });
 
 test("exec_hhm_data_grab: a TIMED-OUT pull logs the time-out, never a slow-pull WARN", async () => {
@@ -275,3 +281,72 @@ test("execRsync (MMB/demo): a slow success warns with system_id; record and size
   assert.equal(slow.size, 4242);
   assert.deepEqual(slow.record, fast.record);
 });
+
+// --- 5. success only, in EVERY wrapper ------------------------------------------------
+// The classifier's slow_pull entry says successful_acquisition: true, so a
+// near-limit pull warns only once its wrapper has judged it a success. Three
+// shapes per wrapper, all at ~85% of an inner `timeout 2`:
+//   ok    -- exit 0, clean output                       -> ONE slow-pull WARN
+//   fail  -- exit 1 (the wrapper's catch path)          -> none
+//   fail0 -- exit 0 but the output classifies as a failure (lftp list/grab
+//            scripts and rsync can exit 0 on failure)   -> none
+// Putting a logSlowPull call back on a catch path, or ahead of the exit-0
+// failure checks, fails these.
+
+const NEAR = "timeout 2 sleep 1.7"; // ~85% of the inner limit
+const LFTP_FAIL = 'echo "cd: Fatal error: max-retries exceeded" >&2';
+const RSYNC_FAIL = 'echo \'rsync: [sender] link_stat "/x" failed: No such file or directory (2)\' >&2';
+const WRAPPERS = [
+  {
+    func: "exec_list_dirs", fail0: LFTP_FAIL, ok: "echo daily_2026_12_10",
+    call: (run_log, script) => exec_list_dirs("job", run_log, "SMETEST1", script,
+      { id: "SMETEST1" }, ["10.0.0.1", "user", "pw", "/x"], "2026-12-10 00:00:00", false),
+  },
+  {
+    func: "exec_hhm_data_grab", fail0: LFTP_FAIL, ok: "echo done",
+    call: (run_log, script) => exec_hhm_data_grab("job", run_log, "SMETEST1", script,
+      { id: "SMETEST1", data_source: "hhm" }, ["10.0.0.1", "user", "pw"], "2026-12-10 00:00:00", false, 30),
+  },
+  {
+    func: "exec_phil_cv_data_grab", fail0: LFTP_FAIL, ok: "echo done",
+    call: (run_log, script) => exec_phil_cv_data_grab("job", run_log, "SMETEST1", script,
+      { id: "SMETEST1" }, ["10.0.0.1", "user", "pw", "daily_2026_12_10"], "last_phil_cv_daily", "2026-12-10 00:00:00", false),
+  },
+  {
+    func: "exec_remote_rsync", fail0: RSYNC_FAIL, ok: "echo done",
+    call: (run_log, script) => exec_remote_rsync("job", run_log, "SMETEST1", script,
+      ["pw", "10.0.0.1", "user", "/src", "/dst"], "2026-12-10 00:00:00", false),
+  },
+  {
+    func: "execRsync", fail0: `${RSYNC_FAIL}\nprintf "%s" 4242`, ok: 'printf "%s" 4242',
+    call: (run_log, script) => withEnv("MMB_RSYNC_SHELL_TIMEOUT_S", "30", () => execRsync(run_log, "job", "SMETEST1", script,
+      ["SMETEST1", "v2.log", "/tmp/x.log", "10.0.0.1", "user"], "2026-12-10 00:00:00", false)),
+  },
+];
+
+test("the exit-0 failure outputs used below classify as failures (not data acquired)", () => {
+  for (const out of [LFTP_FAIL, RSYNC_FAIL]) {
+    const text = out.replace(/^echo ['"]|['"] >&2$/g, "");
+    const m = extractConnectionError(text, connection_regexes);
+    assert.ok(m, text);
+    assert.equal(m.successful_acquisition, false, text);
+  }
+});
+
+for (const w of WRAPPERS) {
+  test(`${w.func}: near-limit success warns; near-limit failure (exit 1 or exit-0 failure output) does not`, async () => {
+    const run = async (shape, body) => {
+      reset();
+      const run_log = newRunLog();
+      await w.call(run_log, writeScript(tmpDir(), `${w.func}_${shape}.sh`, `${NEAR}\n${body}`));
+      return run_log;
+    };
+    const ok = slowEvents(await run("ok", w.ok));
+    assert.equal(ok.length, 1, "near-limit success: one WARN");
+    assert.equal(ok[0].func, w.func);
+    assert.equal(ok[0].note.system_id, "SMETEST1");
+    assert.match(ok[0].note.message, /^SLOW PULL \(over 75% of limit, inner `timeout 2` in /);
+    assert.equal(slowEvents(await run("fail", "echo boom >&2\nexit 1")).length, 0, "exit 1 (catch path)");
+    assert.equal(slowEvents(await run("fail0", w.fail0)).length, 0, "exit 0, failure output");
+  });
+}

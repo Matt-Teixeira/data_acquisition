@@ -66,6 +66,7 @@ const exec_remote_rsync = async (
         maxBuffer: EXEC_MAX_BUFFER,
       }
     );
+    const pull_elapsed_ms = Date.now() - exec_started;
 
     // Check for classifiable signals even on success (rsync can exit 0
     // while logging skipped files).
@@ -74,10 +75,14 @@ const exec_remote_rsync = async (
       connection_regexes
     );
 
-    // Finished on its own but near its limit? (log event only)
-    await logSlowPull(run_log, "exec_remote_rsync", { job_id, system_id: sme }, {
-      elapsed_ms: Date.now() - exec_started, shell_s: RSYNC_SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: rsyncShPath,
-    });
+    // Succeeded, but near its limit? (log event only.) Success ONLY: rsync can
+    // exit 0 on a failed transfer, and the classifier reads slow_pull as
+    // "data was acquired" -- so skip when the output classifies as a failure.
+    if (!extracted || extracted.successful_acquisition) {
+      await logSlowPull(run_log, "exec_remote_rsync", { job_id, system_id: sme }, {
+        elapsed_ms: pull_elapsed_ms, shell_s: RSYNC_SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: rsyncShPath,
+      });
+    }
 
     // Success-path breadcrumb. Pre-fix this function only logged on CATCH,
     // so a successful rsync invocation was invisible in the JSON log — only
@@ -115,12 +120,6 @@ const exec_remote_rsync = async (
       exec_ms: resolvedExecMs,
       script_path: rsyncShPath,
     });
-    // Finished on its own but near its limit? (log event only)
-    if (!timeout) {
-      await logSlowPull(run_log, "exec_remote_rsync", { job_id, system_id: sme }, {
-        elapsed_ms: Date.now() - exec_started, shell_s: RSYNC_SHELL_TIMEOUT_S, exec_ms: resolvedExecMs, script_path: rsyncShPath,
-      });
-    }
     await addLogEvent(
       E,
       run_log,

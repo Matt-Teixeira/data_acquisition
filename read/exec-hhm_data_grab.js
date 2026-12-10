@@ -130,10 +130,7 @@ const exec_hhm_data_grab = async (
 
     await addLogEvent(I, run_log, "exec_hhm_data_grab", det, note, null);
 
-    // Finished on its own but near its limit? (log event only)
-    await logSlowPull(run_log, "exec_hhm_data_grab", { job_id, system_id: system.id }, {
-      elapsed_ms: Date.now() - exec_started, shell_s: resolvedShellS, exec_ms: resolvedExecMs, script_path: execPath,
-    });
+    const pull_elapsed_ms = Date.now() - exec_started;
 
     const extracted_stderr = extractConnectionError(stderr, connection_regexes);
     const extracted_stdout = extractConnectionError(stdout, connection_regexes);
@@ -205,6 +202,12 @@ const exec_hhm_data_grab = async (
       return false;
     }
 
+    // Succeeded, but near its limit? (log event only.) Success path ONLY:
+    // the classifier reads slow_pull as "data was acquired" (successful_acquisition).
+    await logSlowPull(run_log, "exec_hhm_data_grab", { job_id, system_id: system.id }, {
+      elapsed_ms: pull_elapsed_ms, shell_s: resolvedShellS, exec_ms: resolvedExecMs, script_path: execPath,
+    });
+
     await add_to_online_queue(job_id, run_log, {
       id: system.id,
       capture_datetime,
@@ -241,12 +244,6 @@ const exec_hhm_data_grab = async (
       exec_ms: resolvedExecMs,
       script_path: execPath,
     });
-    // Finished on its own but near its limit? (log event only)
-    if (!timeout) {
-      await logSlowPull(run_log, "exec_hhm_data_grab", { job_id, system_id: system.id }, {
-        elapsed_ms: Date.now() - exec_started, shell_s: resolvedShellS, exec_ms: resolvedExecMs, script_path: execPath,
-      });
-    }
     if (timeout) Object.assign(catch_note, timeout);
     const logged_err = timeout ? prefixErrorWith(safe, timeout.message) : safe;
     console.log("\n*********** Catch Error *****************");
