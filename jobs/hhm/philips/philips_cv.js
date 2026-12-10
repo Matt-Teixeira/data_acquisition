@@ -6,7 +6,7 @@ const { decrypt_string } = require("../../../util/encrypt/decrypt");
 const { get_previous_dir } = require("../../../redis/redis_helpers");
 const { file_exists } = require("../../../util");
 const { v4: uuidv4 } = require("uuid");
-const path = require("path");
+const { philCvScripts, philCvLocalDir } = require("../../../util/tools/phil_cv_scripts");
 
 const [
   addLogEvent,
@@ -81,9 +81,9 @@ async function run_phil_cv(
 ) {
   await addLogEvent(I, run_log, "run_phil_cv", cal, { job_id, system: systemLogShape(system) }, null);
   const daily_dir_acqu_script = `./read/sh/Philips/${system.acquisition_script}`;
-  const lod_dir_acqu_script = `./read/sh/Philips/phil_cv_21_lod.sh`;
+  // LOD transport follows the pull's (phil_cv_22.sh -> SFTP, else FTP).
+  const lod_dir_acqu_script = philCvScripts(system).lod;
   const parse_event_zip = `./read/sh/Philips/parse_event_zip.sh`;
-  const fallback = path.join(process.cwd(), "files");
 
   if (!system.host_ip || !system.credentials_group) {
     let note = {
@@ -147,7 +147,10 @@ async function run_phil_cv(
     system.debian_server_path = `/home/matt-teixeira/hep3/hhm_data_acquisition/files/${system.id}`;
   } */
   console.log("\nsystem.debian_server_path");
-  system.debian_server_path = `${fallback}/files/${system.id}`;
+  // Where exec-phil_cv_data_grab writes and exec-phil_cv_unzip reads. Was
+  // `${fallback}/files/${id}` (= <cwd>/files/files/<id>): it never found the
+  // zip, so the last daily dir was re-pulled and re-unzipped on every run.
+  system.debian_server_path = philCvLocalDir(system.id);
   console.log(system.debian_server_path);
 
   // BACKFILL ANY CURRENT DATA NOT PRESENT

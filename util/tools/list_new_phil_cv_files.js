@@ -5,6 +5,7 @@ const {
   tag: { cal, det, cat, seq, qaf }
 } = require("../../utils/logger/enums");
 const path = require("path");
+const { philCvScripts } = require("./phil_cv_scripts");
 
 async function list_new_phil_cv_files(
   job_id,
@@ -26,9 +27,12 @@ async function list_new_phil_cv_files(
     previous_lod_file
   };
 
+  // Listing transport follows the pull's (phil_cv_22.sh -> SFTP, else FTP).
+  const { list: list_path, transport } = philCvScripts(system);
+  note.transport = transport;
+
   await addLogEvent(I, run_log, "list_new_phil_cv_files", cal, note, null);
 
-  const list_path = "./read/sh/Philips/phil_cv_file_list.sh";
   const fallback = path.join(process.cwd(), "files");
 
   const files_list = await exec_list_dirs(
@@ -91,13 +95,18 @@ async function list_new_daily_files(
 
   const daily_re = /daily_\d{4}_\d{2}_\d{2}|daily_\d{4}\d{2}\d{2}/;
 
-  const dirs = files_list.split(" ");
+  // Split on ANY whitespace: the list scripts end with "\n", and a " " split
+  // left it on the last name ("daily_X\n"), so a previous dir that was the
+  // LAST entry was never found and every listed dir was re-pulled.
+  const dirs = files_list.split(/\s+/).filter(Boolean);
   if (!dirs) return null;
 
   // Runs if block if no Redis reference - returns last (newest) valid dir for this system
   if (!previous_daily_file) {
     let last_file = "";
-    for (let i = dirs.length - 1; i > 0; i--) {
+    // i >= 0: the SFTP listing is names only, so token 0 can be a dir. (The
+    // FTP long listing's token 0 is a mode/date field, never a daily_ name.)
+    for (let i = dirs.length - 1; i >= 0; i--) {
       const matching_file = daily_re.test(dirs[i]);
       if (matching_file) {
         last_file = dirs[i];
@@ -142,7 +151,10 @@ async function list_new_lod_files(
 
   const lod_re = /lod.*/;
 
-  const dirs = files_list.split(" ");
+  // Split on ANY whitespace: the list scripts end with "\n", and a " " split
+  // left it on the last name ("daily_X\n"), so a previous dir that was the
+  // LAST entry was never found and every listed dir was re-pulled.
+  const dirs = files_list.split(/\s+/).filter(Boolean);
   if (!dirs) return null;
 
   // Runs if block if no Redis reference - returns oldest valid lod dir for this system
@@ -202,3 +214,6 @@ async function list_new_lod_files(
 }
 
 module.exports = list_new_phil_cv_files;
+// Exposed for tests (read/phil-cv-sftp.test.js).
+module.exports.list_new_daily_files = list_new_daily_files;
+module.exports.list_new_lod_files = list_new_lod_files;

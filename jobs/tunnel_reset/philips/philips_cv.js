@@ -3,6 +3,7 @@ const { getHhmCreds } = require("../../../sql/qf-provider");
 const { decrypt_string } = require("../../../util/encrypt/decrypt");
 const { list_new_phil_cv_files } = require("../../../util");
 const { get_previous_dir } = require("../../../redis/redis_helpers");
+const { philCvScripts } = require("../../../util/tools/phil_cv_scripts");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -24,7 +25,8 @@ async function get_philips_cv_data(
     const credentials = await getHhmCreds([manufacturer, modality]); // Change modality in hhm_credentials table to CV/IR
 
     const daily_dir_acqu_script = `./read/sh/Philips/${system.acquisition_script}`;
-    const lod_dir_acqu_script = `./read/sh/Philips/phil_cv_21_lod.sh`;
+    // LOD transport follows the pull's (phil_cv_22.sh -> SFTP, else FTP).
+    const lod_dir_acqu_script = philCvScripts(system).lod;
     
     const system_creds = credentials.find((credential) => {
       if (credential.id == system.credentials_group) return true;
