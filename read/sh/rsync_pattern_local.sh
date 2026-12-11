@@ -12,7 +12,7 @@ set -ue
 
 mkdir -p "$2"
 
-rsync -rtO \
+rsync -rc \
   --include="$3" \
   --exclude='*' \
   "$1/" \

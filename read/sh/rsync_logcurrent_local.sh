@@ -10,4 +10,4 @@ set -ue
 
 # cp $1 $2
 
-rsync -t $1 $2
+rsync -c $1 $2

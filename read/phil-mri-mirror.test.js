@@ -1,13 +1,16 @@
-// read/phil-mri-mirror.test.js — the Philips MRI MMB mirror keeps file times,
-// so unchanged files are skipped instead of rewritten on every run.
-//   * read/sh/rsync_mmb.sh (remote mirror, rsync -rtzO --delete): runs the REAL
+// read/phil-mri-mirror.test.js — the Philips MRI MMB mirror compares file
+// contents (rsync -c), so a file whose content is unchanged is never rewritten,
+// even when the MMB box re-stamps its mtime every cycle.
+//   * read/sh/rsync_mmb.sh (remote mirror, rsync -rcz --delete): runs the REAL
 //     script; `ssh` on PATH is a fake that runs the remote side locally (no
 //     network, no device).
 //   * read/sh/rsync_{pattern,monitoring,logcurrent}_local.sh (local copies out
-//     of the mirror, rsync -t / -rtO): run the REAL scripts.
-// -O (omit dir times): the mirror dirs are svc-owned; a dev-clone run (another
-// uid) setting their times would get EPERM -> rsync code 23 -> a partial run.
-// Without -t rsync never set dir times, so -O keeps that behaviour.
+//     of the mirror, rsync -c / -rc): run the REAL scripts.
+// No -t anywhere, on purpose: with -c, -t updates an unchanged file's time in
+// place, which fails EPERM (code 23) on a file owned by another uid (svc vs a
+// dev-clone run share these dirs). Verified in the image with gosu; a non-root
+// test cannot chown, so that part is pinned by the "re-stamped" tests (an
+// unchanged file's local mtime must stay put) and the static flag checks.
 // Run from the repo root:  node --test read/phil-mri-mirror.test.js
 "use strict";
 const test = require("node:test");
@@ -23,14 +26,21 @@ const tmp = (p) => fs.mkdtempSync(nodePath.join(os.tmpdir(), p));
 const classify = (text) => extractConnectionError(text, connection_regexes);
 const OLD = new Date("2026-11-01T00:00:00Z");
 const NEWER = new Date("2026-12-11T09:40:31Z");
+const LATER = new Date("2026-12-11T20:15:00Z");
 const sec = (p) => Math.floor(fs.statSync(p).mtimeMs / 1000);
 const ino = (p) => fs.statSync(p).ino;
+const stamp = (p) => [ino(p), sec(p)];
 const put = (p, text, mtime = NEWER) => {
   fs.mkdirSync(nodePath.dirname(p), { recursive: true });
   fs.writeFileSync(p, text);
   fs.utimesSync(p, mtime, mtime);
   return p;
 };
+const touch = (p, mtime) => fs.utimesSync(p, mtime, mtime);
+const rsyncFlags = (text) =>
+  (text.replace(/^\s*#.*$/gm, "").match(/^\s*rsync\b[^\n]*/gm) || []).map((l) =>
+    l.split(/\s+/).filter((t) => /^-[a-zA-Z]+$/.test(t)).join("")
+  );
 
 // ---------------------------------------------------------------------------
 // rsync_mmb.sh (remote mirror)
@@ -58,11 +68,16 @@ const mirrorBox = (text = MIRROR_TEXT) => {
   fs.writeFileSync(nodePath.join(bin, "ssh"), FAKE_SSH, { mode: 0o755 });
   fs.writeFileSync(nodePath.join(base, "key"), "not a key\n");
   assert.equal(text.split(KEY_SRC).length - 1, 1, "one key source");
-  assert.equal(text.split(REMOTE_DIR).length - 1, 2, "remote dir (comment + command)");
+  const cmdLines = text.split("\n").filter((l) => !/^\s*#/.test(l) && l.includes(`:${REMOTE_DIR} `));
+  assert.equal(cmdLines.length, 1, "one remote dir in the command");
   const script = nodePath.join(base, "rsync_mmb.sh");
   fs.writeFileSync(
     script,
-    text.replace(KEY_SRC, `"${base}/key"`).split(`:${REMOTE_DIR} `).join(`:${remote} `),
+    text
+      .replace(KEY_SRC, `"${base}/key"`)
+      .split("\n")
+      .map((l) => (/^\s*#/.test(l) ? l : l.split(`:${REMOTE_DIR} `).join(`:${remote} `)))
+      .join("\n"),
     { mode: 0o755 }
   );
   const run = () =>
@@ -75,71 +90,96 @@ const mirrorBox = (text = MIRROR_TEXT) => {
   return { base, remote, dest, run, rem, loc };
 };
 
+const NAMES = ["rmmu20261101000000.log", "monitoring_magnet.dat", "logcurrent.log"];
 const seed = (b) => {
-  put(b.rem("rmmu20261101000000.log"), "old report\n", OLD);
-  put(b.rem("monitoring_magnet.dat"), "2026-12-11 09:00:00 1.0\n");
-  put(b.rem("logcurrent.log"), "line 1\n");
-  fs.utimesSync(b.remote, NEWER, NEWER);
+  put(b.rem(NAMES[0]), "old report\n", OLD);
+  put(b.rem(NAMES[1]), "2026-12-11 09:00:00 1.0\n");
+  put(b.rem(NAMES[2]), "line 1\n");
+  touch(b.remote, NEWER);
+};
+// After the first pass, push local mtimes into the past so a rewrite is visible.
+const firstPass = (b) => {
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  for (const n of NAMES) touch(b.loc(n), OLD);
 };
 
-test("rsync_mmb.sh: first run mirrors files with the source's mtime", () => {
+test("rsync_mmb.sh: first run mirrors every file", () => {
   const b = mirrorBox();
   seed(b);
   const r = b.run();
   assert.equal(r.status, 0, r.stderr);
-  for (const n of ["rmmu20261101000000.log", "monitoring_magnet.dat", "logcurrent.log"]) {
-    assert.equal(fs.readFileSync(b.loc(n), "utf8"), fs.readFileSync(b.rem(n), "utf8"), n);
-    assert.equal(sec(b.loc(n)), sec(b.rem(n)), `${n} mtime`);
-  }
+  for (const n of NAMES) assert.equal(fs.readFileSync(b.loc(n), "utf8"), fs.readFileSync(b.rem(n), "utf8"), n);
 });
 
-test("rsync_mmb.sh: unchanged files are not rewritten (inode and mtime kept)", () => {
+test("rsync_mmb.sh: unchanged files are not touched", () => {
   const b = mirrorBox();
   seed(b);
-  assert.equal(b.run().status, 0);
-  const names = ["rmmu20261101000000.log", "monitoring_magnet.dat", "logcurrent.log"];
-  const before = names.map((n) => [ino(b.loc(n)), sec(b.loc(n))]);
+  firstPass(b);
+  const before = NAMES.map((n) => stamp(b.loc(n)));
   const r = b.run();
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(names.map((n) => [ino(b.loc(n)), sec(b.loc(n))]), before);
+  assert.deepEqual(NAMES.map((n) => stamp(b.loc(n))), before);
 });
 
-test("rsync_mmb.sh: a grown file is updated, with the source's new mtime", () => {
+// The case -c exists for: the MMB box re-stamps files whose content is unchanged.
+test("rsync_mmb.sh: a re-stamped file with unchanged content is not touched", () => {
   const b = mirrorBox();
   seed(b);
-  assert.equal(b.run().status, 0);
-  const later = new Date(NEWER.getTime() + 600_000);
-  put(b.rem("logcurrent.log"), "line 1\nline 2\n", later);
+  firstPass(b);
+  const before = NAMES.map((n) => stamp(b.loc(n)));
+  for (const n of NAMES) touch(b.rem(n), LATER);
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(NAMES.map((n) => stamp(b.loc(n))), before, "rewritten, or its time set (-t)");
+});
+
+test("rsync_mmb.sh: a grown file is updated", () => {
+  const b = mirrorBox();
+  seed(b);
+  firstPass(b);
+  put(b.rem("logcurrent.log"), "line 1\nline 2\n", LATER);
   const r = b.run();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(fs.readFileSync(b.loc("logcurrent.log"), "utf8"), "line 1\nline 2\n");
-  assert.equal(sec(b.loc("logcurrent.log")), sec(b.rem("logcurrent.log")));
+});
+
+// Same size and same mtime: the quick check alone would skip it; -c does not.
+test("rsync_mmb.sh: changed content with the same size and mtime is still updated", () => {
+  const b = mirrorBox();
+  seed(b);
+  assert.equal(b.run().status, 0);
+  touch(b.loc("monitoring_magnet.dat"), NEWER);
+  put(b.rem("monitoring_magnet.dat"), "2026-12-11 09:00:00 2.0\n", NEWER);
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(b.loc("monitoring_magnet.dat"), "utf8"), "2026-12-11 09:00:00 2.0\n");
 });
 
 test("rsync_mmb.sh: a file deleted on the device is removed locally (--delete)", () => {
   const b = mirrorBox();
   seed(b);
-  assert.equal(b.run().status, 0);
-  fs.unlinkSync(b.rem("rmmu20261101000000.log"));
+  firstPass(b);
+  fs.unlinkSync(b.rem(NAMES[0]));
   const r = b.run();
   assert.equal(r.status, 0, r.stderr);
-  assert.ok(!fs.existsSync(b.loc("rmmu20261101000000.log")));
+  assert.ok(!fs.existsSync(b.loc(NAMES[0])));
   assert.ok(fs.existsSync(b.loc("logcurrent.log")));
 });
 
-test("rsync_mmb.sh: directory times are left alone (-O), as before", () => {
+test("rsync_mmb.sh: directory times are not set from the device", () => {
   const b = mirrorBox();
   seed(b);
-  assert.equal(b.run().status, 0);
+  firstPass(b);
   const dir = nodePath.join(b.dest, "host_logfiles");
-  fs.utimesSync(dir, OLD, OLD);
+  touch(dir, OLD);
   assert.equal(b.run().status, 0);
   assert.equal(sec(dir), Math.floor(OLD.getTime() / 1000), "dir mtime was set from the source");
 });
 
 // SME18368: newly written rmmu files are briefly unreadable on its MMB. That
 // must stay a partial (code 23, rsync_partial) with everything else synced,
-// classified exactly as the pre-change script's output.
+// classified exactly as the pre-0db5f98 script's output.
 test("rsync_mmb.sh: an unreadable remote file still classifies as rsync_partial", (t) => {
   if (process.getuid && process.getuid() === 0) return t.skip("root can read mode-000 files");
   const was = spawnSync("git", ["show", "19b5904:read/sh/rsync_mmb.sh"], {
@@ -161,10 +201,13 @@ test("rsync_mmb.sh: an unreadable remote file still classifies as rsync_partial"
   assert.deepEqual(outs[0], outs[1]);
 });
 
-test("rsync_mmb.sh: keeps -z and --delete on the remote mirror", () => {
-  const cmd = MIRROR_TEXT.split("\n").find((l) => /^rsync /.test(l));
-  assert.match(cmd, /--delete\b/);
-  assert.match(cmd, / -rtzO /);
+test("rsync_mmb.sh: -c and -z, no -t, --delete kept", () => {
+  const [flags] = rsyncFlags(MIRROR_TEXT);
+  assert.match(flags, /c/);
+  assert.match(flags, /z/);
+  assert.match(flags, /r/);
+  assert.doesNotMatch(flags, /t/);
+  assert.match(MIRROR_TEXT.replace(/^\s*#.*$/gm, ""), /^rsync [^\n]*--delete\b/m);
 });
 
 // ---------------------------------------------------------------------------
@@ -173,35 +216,35 @@ test("rsync_mmb.sh: keeps -z and --delete on the remote mirror", () => {
 const runLocal = (script, args) =>
   spawnSync(nodePath.join(SH, script), args, { encoding: "utf8" });
 
-test("rsync_pattern_local.sh: matching files copied with mtimes; unchanged kept; grown updated; dir times untouched", () => {
+test("rsync_pattern_local.sh: copies matching files; unchanged or re-stamped untouched; changed updated", () => {
   const base = tmp("philpat-");
   const src = nodePath.join(base, "host_logfiles");
   const dest = nodePath.join(base, "rmmu");
-  put(nodePath.join(src, "rmmu20261101000000.log"), "a\n", OLD);
-  put(nodePath.join(src, "rmmu20261211000000.log"), "b\n");
+  const a = put(nodePath.join(src, "rmmu20261101000000.log"), "a\n", OLD);
+  const bb = put(nodePath.join(src, "rmmu20261211000000.log"), "b\n");
   put(nodePath.join(src, "rmmu_magnet20261211000000.log"), "not this\n");
-  fs.utimesSync(src, NEWER, NEWER);
+  touch(src, NEWER);
   const args = [src, dest, "rmmu[0-9]*.log"];
   let r = runLocal("rsync_pattern_local.sh", args);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(fs.readdirSync(dest).sort(), ["rmmu20261101000000.log", "rmmu20261211000000.log"]);
-  const a = nodePath.join(dest, "rmmu20261101000000.log");
-  const bb = nodePath.join(dest, "rmmu20261211000000.log");
-  assert.equal(sec(a), sec(nodePath.join(src, "rmmu20261101000000.log")));
-  const before = [ino(a), ino(bb)];
-  fs.utimesSync(dest, OLD, OLD);
-  put(nodePath.join(src, "rmmu20261211000000.log"), "b\nmore\n", new Date(NEWER.getTime() + 60_000));
+  const la = nodePath.join(dest, "rmmu20261101000000.log");
+  const lb = nodePath.join(dest, "rmmu20261211000000.log");
+  touch(la, OLD);
+  const before = stamp(la);
+  touch(a, LATER); // re-stamped, same content
+  put(bb, "b\nmore\n", LATER);
+  touch(dest, OLD);
   r = runLocal("rsync_pattern_local.sh", args);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(ino(a), before[0], "unchanged file rewritten");
-  assert.equal(fs.readFileSync(bb, "utf8"), "b\nmore\n");
-  assert.equal(sec(bb), sec(nodePath.join(src, "rmmu20261211000000.log")));
-  // The grown file's rename bumps the dir's mtime to "now"; it must not be the source's.
+  assert.deepEqual(stamp(la), before, "unchanged file rewritten or re-timed");
+  assert.equal(fs.readFileSync(lb, "utf8"), "b\nmore\n");
+  // The changed file's rename bumps the dir mtime to "now"; never the source's.
   assert.notEqual(sec(dest), sec(src), "dir mtime was set from the source");
 });
 
 for (const script of ["rsync_monitoring_local.sh", "rsync_logcurrent_local.sh"]) {
-  test(`${script}: copies with the source's mtime; an unchanged file is not rewritten`, () => {
+  test(`${script}: copies; an unchanged or re-stamped file is untouched; a changed one is updated`, () => {
     const base = tmp("phillocal-");
     const src = put(nodePath.join(base, "host_logfiles/logcurrent.log"), "line 1\n");
     const dest = nodePath.join(base, "out");
@@ -209,16 +252,17 @@ for (const script of ["rsync_monitoring_local.sh", "rsync_logcurrent_local.sh"])
     let r = runLocal(script, [src, dest]);
     assert.equal(r.status, 0, r.stderr);
     const out = nodePath.join(dest, "logcurrent.log");
-    assert.equal(sec(out), sec(src));
-    const before = ino(out);
+    assert.equal(fs.readFileSync(out, "utf8"), "line 1\n");
+    touch(out, OLD);
+    const before = stamp(out);
+    touch(src, LATER);
     r = runLocal(script, [src, dest]);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(ino(out), before, "unchanged file rewritten");
-    put(src, "line 1\nline 2\n", new Date(NEWER.getTime() + 60_000));
+    assert.deepEqual(stamp(out), before, "unchanged file rewritten or re-timed");
+    put(src, "line 1\nline 2\n", LATER);
     r = runLocal(script, [src, dest]);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(fs.readFileSync(out, "utf8"), "line 1\nline 2\n");
-    assert.equal(sec(out), sec(src));
   });
 }
 
@@ -231,11 +275,13 @@ test("rsync_monitoring_local.sh: still creates a missing destination", () => {
   assert.ok(fs.existsSync(nodePath.join(dest, "monitoring_magnet.dat")));
 });
 
-test("local copy scripts: no -z (local copy, compression only costs CPU)", () => {
+test("local copy scripts: -c, no -t, no -z (a local copy: compression only costs CPU)", () => {
   for (const s of ["rsync_pattern_local.sh", "rsync_monitoring_local.sh", "rsync_logcurrent_local.sh"]) {
-    const code = fs.readFileSync(nodePath.join(SH, s), "utf8").replace(/^\s*#.*$/gm, "");
-    const flags = code.match(/^\s*rsync\s+-(\w+)/gm) || [];
-    assert.ok(flags.length > 0, s);
-    for (const f of flags) assert.doesNotMatch(f, /z/, `${s}: ${f}`);
+    const all = rsyncFlags(fs.readFileSync(nodePath.join(SH, s), "utf8"));
+    assert.ok(all.length > 0, s);
+    for (const f of all) {
+      assert.match(f, /c/, `${s}: ${f}`);
+      assert.doesNotMatch(f, /[tz]/, `${s}: ${f}`);
+    }
   }
 });
