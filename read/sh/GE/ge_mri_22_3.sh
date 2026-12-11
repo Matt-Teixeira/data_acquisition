@@ -35,7 +35,7 @@ set timeout 250
 #   before producing any output -- the core of the masking. Prefer ssh's own
 #   status when it failed (255 = ssh, 124 = timeout) so the run record says
 #   WHAT failed, and fall back to tar's otherwise.
-spawn timeout 240 bash -c "ssh -F /opt/resources/ssh/config -o BatchMode=no -oKexAlgorithms=diffie-hellman-group14-sha1 -oMACs=hmac-sha2-256 -oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6 $user@$host 'cd $remote_path && tar -cf - $file_pattern' | tar -xf - -C $local_path; st=(\${PIPESTATUS\[@\]}); if \[ \${st\[0\]} -ne 0 \]; then exit \${st\[0\]}; else exit \${st\[1\]}; fi"
+spawn timeout 240 bash -c "ssh -F /opt/resources/ssh/config -o BatchMode=no -oKexAlgorithms=diffie-hellman-group14-sha1 -oMACs=hmac-sha2-256 -oCompression=yes -oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6 $user@$host 'cd $remote_path && tar -cf - $file_pattern' | tar -xf - -C $local_path; st=(\${PIPESTATUS\[@\]}); if \[ \${st\[0\]} -ne 0 \]; then exit \${st\[0\]}; else exit \${st\[1\]}; fi"
 
 expect {
     "*assword:*" {

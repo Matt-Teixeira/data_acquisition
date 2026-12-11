@@ -6,6 +6,7 @@ SSH_OPTS="
   -o KexAlgorithms=+ecdh-sha2-nistp256 \
   -o HostKeyAlgorithms=+ssh-rsa \
   -o PubkeyAcceptedAlgorithms=+ssh-rsa \
+  -o Compression=yes \
   -o ConnectTimeout=10 \
   -o ServerAliveInterval=10 \
   -o ServerAliveCountMax=6

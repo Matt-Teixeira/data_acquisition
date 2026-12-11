@@ -6,6 +6,7 @@ SSH_OPTS="
   -o KexAlgorithms=+diffie-hellman-group14-sha1  \
   -o HostKeyAlgorithms=+ssh-rsa \
   -o PubkeyAcceptedAlgorithms=+ssh-rsa \
+  -o Compression=yes \
   -o ConnectTimeout=10 \
   -o ServerAliveInterval=10 \
   -o ServerAliveCountMax=6

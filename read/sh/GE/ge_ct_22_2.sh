@@ -1,7 +1,7 @@
 #!/bin/bash
 [ ! -d "$4" ] && mkdir $4
 
-timeout 240 lftp -c "set sftp:connect-program 'ssh -o KexAlgorithms=diffie-hellman-group1-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group14-sha256 -oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6';
+timeout 240 lftp -c "set sftp:connect-program 'ssh -o KexAlgorithms=diffie-hellman-group1-sha1,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha1,diffie-hellman-group-exchange-sha1,diffie-hellman-group14-sha256 -oCompression=yes -oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6';
 set net:timeout 10;
 set ftp:ssl-allow off;
 set net:persist-retries 0;
