@@ -11,8 +11,8 @@
 # deprecated algorithms (+ssh-rsa + group14-sha1 enabled; no ssh-dss: OpenSSH 10 rejects it; strict
 # host-key check relaxed to accept-new).
 
-SSH_OPTS_MODERN='-oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6 -oKexAlgorithms=diffie-hellman-group14-sha1'
-SSH_OPTS_LEGACY='-oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6 -oKexAlgorithms=+diffie-hellman-group14-sha1 -oHostKeyAlgorithms=+ssh-rsa -oPubkeyAcceptedAlgorithms=+ssh-rsa -oStrictHostKeyChecking=accept-new'
+SSH_OPTS_MODERN='-oCompression=yes -oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6 -oKexAlgorithms=diffie-hellman-group14-sha1'
+SSH_OPTS_LEGACY='-oCompression=yes -oConnectTimeout=10 -oServerAliveInterval=10 -oServerAliveCountMax=6 -oKexAlgorithms=+diffie-hellman-group14-sha1 -oHostKeyAlgorithms=+ssh-rsa -oPubkeyAcceptedAlgorithms=+ssh-rsa -oStrictHostKeyChecking=accept-new'
 
 # ensure_dirs DEST SUBDIR1 [SUBDIR2 ...]
 # Creates DEST then each SUBDIR under it (only if missing).

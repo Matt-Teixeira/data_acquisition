@@ -1,7 +1,7 @@
 # set -ue
 [ ! -d "$4" ] && mkdir $4
 
-lftp -c "set net:timeout 20; set ftp:ssl-allow off; set net:reconnect-interval-base 5; set net:max-retries 2; set sftp:connect-program 'ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -oKexAlgorithms=diffie-hellman-group14-sha1'; set xfer:clobber true; open sftp://$2:$3@$1; 
+lftp -c "set net:timeout 20; set ftp:ssl-allow off; set net:reconnect-interval-base 5; set net:max-retries 2; set sftp:connect-program 'ssh -oCompression=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -oKexAlgorithms=diffie-hellman-group14-sha1'; set xfer:clobber true; open sftp://$2:$3@$1; 
 cd /cygdrive/d/Data_Logger/; 
 mget Logger.mdb -O $4; exit"
 
