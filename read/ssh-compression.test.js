@@ -25,14 +25,14 @@ for (const rel of ["GE/ge_ct_22_1.sh", "GE/ge_ct_22_3.sh"]) {
   });
 }
 
-// sshpass + scp/ssh: the option must be in SSH_OPTS, which every call uses.
+// sshpass + scp/ssh/rsync: the option must be in SSH_OPTS, which every call uses.
 for (const rel of ["GE/ge_mri_22_1.sh", "GE/ge_mri_22_4.sh"]) {
-  test(`${rel}: SSH_OPTS requests compression and every ssh/scp call uses SSH_OPTS`, () => {
+  test(`${rel}: SSH_OPTS requests compression and every ssh/scp/rsync call uses SSH_OPTS`, () => {
     const c = code(rel);
     const m = c.match(/^SSH_OPTS=([("])([\s\S]*?)^[)"]/m);
     assert.ok(m, "SSH_OPTS not found");
     assert.match(m[2], /-o ?Compression=yes(\s|\\|$)/m);
-    const calls = c.match(/sshpass -e (ssh|scp) [^\n]*/g) || [];
+    const calls = c.match(/sshpass -e (ssh|scp|rsync) [^\n]*/g) || [];
     assert.ok(calls.length > 0);
     for (const call of calls) assert.match(call, /SSH_OPTS/, call);
   });
