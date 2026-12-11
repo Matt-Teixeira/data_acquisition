@@ -7,6 +7,7 @@ const { get_previous_dir } = require("../../../redis/redis_helpers");
 const { file_exists } = require("../../../util");
 const { v4: uuidv4 } = require("uuid");
 const { philCvScripts, philCvLocalDir } = require("../../../util/tools/phil_cv_scripts");
+const { pullAndUnzipDailies } = require("./phil_cv_dailies");
 
 const [
   addLogEvent,
@@ -213,38 +214,18 @@ async function run_phil_cv(
 
   // GET ALL DIRECTORIES FROM HOST BASED ON DELTA LIST FROM daily_files_to_pull. EXAMPLE: ["daily_2025_05_06", "daily_2025_05_08"]
   if (daily_files_to_pull !== null && daily_files_to_pull !== false) {
-    // Only unzip dirs whose fetch completed cleanly. Contract:
-    // exec_phil_cv_data_grab returns `false` or `null` on any failure path
-    // (timeout kill, connection error, extraction error, unknown exception).
-    // A successful fetch returns `stdout` - a STRING, which can legitimately
-    // be empty (lftp often produces no stdout even on success). So we check
-    // for the explicit failure sentinels rather than falsiness.
-    const successful_fetches = [];
-    for await (const file of daily_files_to_pull) {
-      const result = await exec_phil_cv_data_grab(
-        job_id,
-        run_log,
-        system.id,
-        daily_dir_acqu_script,
-        system,
-        [system.host_ip, user, pass, file],
-        "last_phil_cv_daily",
-        capture_datetime
-      );
-      if (result !== false && result !== null) successful_fetches.push(file);
-    }
-
-    // NOTE: LOOP THROUGH EACH DIRECTORY BROUGHT OVER FROM HOST, UNZIP AND FORMAT INTO EventLog.txe
-    for await (const daily_dir of successful_fetches) {
-      await exec_phil_cv_unzip(
-        job_id,
-        run_log,
-        system.id,
-        parse_event_zip,
-        system,
-        daily_dir
-      );
-    }
+    // Pull each new daily dir, then unzip each one fetched cleanly (shared
+    // with the ip_reset retry -- see phil_cv_dailies.js).
+    await pullAndUnzipDailies({
+      job_id,
+      run_log,
+      system,
+      script: daily_dir_acqu_script,
+      user,
+      pass,
+      dirs: daily_files_to_pull,
+      capture_datetime,
+    });
   }
 
   // NOTE: PULL LOD DIRECTORIES FROM HOST

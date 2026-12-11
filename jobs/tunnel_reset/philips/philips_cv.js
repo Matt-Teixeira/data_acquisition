@@ -4,6 +4,7 @@ const { decrypt_string } = require("../../../util/encrypt/decrypt");
 const { list_new_phil_cv_files } = require("../../../util");
 const { get_previous_dir } = require("../../../redis/redis_helpers");
 const { philCvScripts } = require("../../../util/tools/phil_cv_scripts");
+const { pullAndUnzipDailies } = require("../../hhm/philips/phil_cv_dailies");
 const [addLogEvent] = require("../../../utils/logger/log");
 const {
   type: { I, W, E },
@@ -68,19 +69,20 @@ async function get_philips_cv_data(
       );
 
     if (daily_files_to_pull !== null) {
-      for await (const file of daily_files_to_pull) {
-        await exec_phil_cv_data_grab(
-          job_id,
-          run_log,
-          system.id,
-          daily_dir_acqu_script,
-          system,
-          [system.host_ip, user, pass, file],
-          "last_phil_cv_daily",
-          capture_datetime,
-          ip_reset
-        );
-      }
+      // Pull AND unzip, as the main run does. Pulling without unzipping lost
+      // every non-newest dir: the next main run unzips only the newest, and
+      // hhm_rpp_philips skips a dir with no EventLog.txe for good.
+      await pullAndUnzipDailies({
+        job_id,
+        run_log,
+        system,
+        script: daily_dir_acqu_script,
+        user,
+        pass,
+        dirs: daily_files_to_pull,
+        capture_datetime,
+        ip_reset,
+      });
     }
 
     if (lod_files_to_pull !== null) {
