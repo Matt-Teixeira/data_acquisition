@@ -11,7 +11,7 @@ set -ue
 
 if [[ ! -e $2 ]]; then
     mkdir -p $2
-    rsync -z $1 $2
+    rsync -t $1 $2
 else
-    rsync -z $1 $2
+    rsync -t $1 $2
 fi

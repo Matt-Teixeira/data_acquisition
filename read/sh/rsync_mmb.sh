@@ -25,7 +25,11 @@ install -m 600 "/opt/resources/ssh/${SSH_KEY}" "$KEY"
 SSH_CFG="/opt/resources/ssh/config"
 
 # SYNC THE REMOTE MMB LOG DIRECTORY TO LOCAL FILE MIRROR
-rsync --timeout=20 --delete -e "ssh -F $SSH_CFG -i $KEY" -rz $1@$2:/home/avante/host_logfiles $3
+# -t keeps file mtimes so unchanged files pass rsync's quick check and are
+# skipped (without it every file was rewritten every run). -O leaves directory
+# times alone, as before: the dirs are svc-owned and a dev-clone run setting
+# them would fail with EPERM (code 23). Tests: read/phil-mri-mirror.test.js.
+rsync --timeout=20 --delete -e "ssh -F $SSH_CFG -i $KEY" -rtzO $1@$2:/home/avante/host_logfiles $3
 
 
 # sudo chown -R remoteservices:ansible_users /opt/files/SMEXXXXX

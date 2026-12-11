@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test utils/logger/log.test.js read/exec-timeout.test.js read/ge-ct-mirror.test.js read/ssh-compression.test.js read/ge-fetch-changes.test.js read/slow-pull.test.js read/phil-cv-sftp.test.js read/phil-cv-unzip.test.js utils/vpn/get-tunnels-by-ip.test.js build-release.test.js",
+    "test": "node --test utils/logger/log.test.js read/exec-timeout.test.js read/ge-ct-mirror.test.js read/ssh-compression.test.js read/ge-fetch-changes.test.js read/phil-mri-mirror.test.js read/slow-pull.test.js read/phil-cv-sftp.test.js read/phil-cv-unzip.test.js utils/vpn/get-tunnels-by-ip.test.js build-release.test.js",
     "man": "node index.js manual",
     "ge_ct": "node index.js hhm null GE CT",
     "ge_cv": "node index.js hhm null GE CV",
