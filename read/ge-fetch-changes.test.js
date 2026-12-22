@@ -273,3 +273,65 @@ test("ge_cv_21.sh: a stale local copy does not hide a missing remote file", () =
   assert.equal(r.status, 1, "remote file gone -> failure, even though a local copy exists");
   assert.match(r.stderr, /mget: Access failed: .*sysError\.log: No such file or directory/);
 });
+
+// ge_cv_21.sh: sysErrorPrev.log (port of PROD da90c48), mirrored changed-only
+// in the same session before sysError.log.
+const putPrev = (b, content, mtime = NEWER) => {
+  const p = nodePath.join(b.remote, "sysErrorPrev.log");
+  fs.writeFileSync(p, content);
+  fs.utimesSync(p, mtime, mtime);
+};
+const locPrev = (b) => nodePath.join(b.local, "sysErrorPrev.log");
+
+test("ge_cv_21.sh: sysErrorPrev.log mirrored before sysError.log; exit status stays sysError.log's", () => {
+  const code = CV_NEW.replace(/^#.*$/gm, "");
+  assert.match(code, /^mirror -r --no-perms -I sysErrorPrev\.log \. \$4;\nmirror -r --no-perms -I sysError\.log /m);
+});
+
+test("ge_cv_21.sh: sysErrorPrev.log fetched with its remote mtime; unchanged -> not re-fetched", () => {
+  const b = cvBox();
+  b.put("errors v1\n");
+  putPrev(b, "old generation\n", OLD);
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(locPrev(b), "utf8"), "old generation\n");
+  assert.equal(fs.statSync(locPrev(b)).mtime.toISOString(), OLD.toISOString());
+  const ino = fs.statSync(locPrev(b)).ino;
+  const r2 = b.run();
+  assert.equal(r2.status, 0, r2.stderr);
+  assert.equal(r2.stderr, "");
+  assert.equal(fs.statSync(locPrev(b)).ino, ino, "unchanged: local copy untouched");
+  putPrev(b, "next generation\n"); // a rotation
+  assert.equal(b.run().status, 0);
+  assert.equal(fs.readFileSync(locPrev(b), "utf8"), "next generation\n");
+  assert.deepEqual(fs.readdirSync(b.local).sort(), ["sysError.log", "sysErrorPrev.log"], "no ~backup~ or .in.* left");
+});
+
+test("ge_cv_21.sh: no sysErrorPrev.log yet -> silent, exit 0", () => {
+  const b = cvBox();
+  b.put("errors v1\n");
+  const r = b.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stderr, "");
+  assert.deepEqual(fs.readdirSync(b.local), ["sysError.log"]);
+});
+
+test("ge_cv_21.sh: sysErrorPrev.log present but sysError.log missing -> still the old failure", () => {
+  const b = cvBox();
+  putPrev(b, "old generation\n");
+  const r = b.run();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /mget: Access failed: .*sysError\.log: No such file or directory/);
+});
+
+test("ge_cv_21.sh: an unreadable sysErrorPrev.log does not change the exit status", { skip: process.getuid() === 0 && "root reads mode-000 files" }, () => {
+  const b = cvBox();
+  b.put("errors v1\n");
+  putPrev(b, "old generation\n");
+  fs.chmodSync(nodePath.join(b.remote, "sysErrorPrev.log"), 0o000);
+  const r = b.run();
+  fs.chmodSync(nodePath.join(b.remote, "sysErrorPrev.log"), 0o644);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fs.readFileSync(b.loc, "utf8"), "errors v1\n");
+  assert.ok(!fs.existsSync(locPrev(b)));
+});
