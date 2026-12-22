@@ -63,7 +63,12 @@ const record = (fail = []) => {
   const calls = [];
   grabSlot.impl = async (_j, _r, _sme, path, _s, args, type, _cdt, ip_reset) => {
     calls.push({ op: "grab", path, dir: args[3], type, ip_reset });
-    return fail.includes(args[3]) ? false : ""; // "" = success (lftp prints nothing)
+    if (fail.includes(args[3])) return false;
+    // a successful fetch leaves Event.zip on disk, as the real script does
+    const d = nodePath.join(process.cwd(), "files", _sme, args[3]);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(nodePath.join(d, "Event.zip"), "x");
+    return ""; // "" = success (lftp prints nothing)
   };
   unzipSlot.impl = async (_j, _r, _sme, path, _s, dir) => void calls.push({ op: "unzip", path, dir });
   return calls;
@@ -115,7 +120,7 @@ test("ip_reset retry: nothing new -> nothing pulled or unzipped", async () => {
 
 // --- 2. the main run: unchanged behaviour, now via the same helper ------------------
 
-test("main run: new dailies pulled (ip_reset false) and unzipped, as before", async () => {
+test("main run: new dailies pulled (ip_reset false); the sweep unzips the ones that landed", async () => {
   reset();
   const calls = record([NEW[1]]);
   const cwd = tmpDir();

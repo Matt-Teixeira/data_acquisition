@@ -7,7 +7,8 @@ const { get_previous_dir } = require("../../../redis/redis_helpers");
 const { file_exists } = require("../../../util");
 const { v4: uuidv4 } = require("uuid");
 const { philCvScripts, philCvLocalDir } = require("../../../util/tools/phil_cv_scripts");
-const { pullAndUnzipDailies } = require("./phil_cv_dailies");
+const { pullDailies } = require("./phil_cv_dailies");
+const { folders_to_unzip, scan_system_folder } = require("../../../util/tools/phil_cv_unzip_sweep");
 
 const [
   addLogEvent,
@@ -162,14 +163,11 @@ async function run_phil_cv(
       system.debian_server_path,
       `${last_aquired_dir}/Event.zip`
     );
-    // 2) IF Event.zip NOT PRESENT: PULL DIR FROM HOST AGAIN.
-    // Track whether the re-pull succeeded: a truthy return means the fetch
-    // completed cleanly; a falsy return means it was killed (timeout) or
-    // errored, leaving the zip partial. If we didn't need to re-pull, treat
-    // the existing Event.zip as valid (repull_ok = true).
-    let repull_ok = true;
+    // 2) IF Event.zip NOT PRESENT: PULL DIR FROM HOST AGAIN. Unzipping is
+    // left to the sweep below: since CV-1b a failed or cut re-pull publishes
+    // no Event.zip (staged download), so the sweep never sees a partial zip.
     if (!event_zip_there) {
-      const result = await exec_phil_cv_data_grab(
+      await exec_phil_cv_data_grab(
         job_id,
         run_log,
         system.id,
@@ -178,32 +176,6 @@ async function run_phil_cv(
         [system.host_ip, user, pass, last_aquired_dir],
         "last_phil_cv_daily",
         capture_datetime
-      );
-      // Contract: exec_phil_cv_data_grab returns `false` or `null` on any
-      // failure path (timeout kill, connection error, extraction error,
-      // unknown exception); a successful fetch returns `stdout` (a string,
-      // which can legitimately be empty when lftp emits no stdout).
-      repull_ok = result !== false && result !== null;
-    }
-
-    // 1) CHECK FOR PRESENCE OF EventLog.txe WITHIN last_aquired_dir
-    const event_log_there = await file_exists(
-      system.debian_server_path,
-      `${last_aquired_dir}/EventLog.txe`
-    );
-
-    // Skip unzip if we just attempted a re-pull that was killed/errored:
-    // the Event.zip is partial and unzip would guarantee-fail, generating
-    // noise and potentially producing a misleading EventLog.txe from a
-    // stale backup zip found by parse_event_zip.sh's recursive find.
-    if (!event_log_there && repull_ok) {
-      await exec_phil_cv_unzip(
-        job_id,
-        run_log,
-        system.id,
-        parse_event_zip,
-        system,
-        last_aquired_dir
       );
     }
   }
@@ -214,9 +186,9 @@ async function run_phil_cv(
 
   // GET ALL DIRECTORIES FROM HOST BASED ON DELTA LIST FROM daily_files_to_pull. EXAMPLE: ["daily_2025_05_06", "daily_2025_05_08"]
   if (daily_files_to_pull !== null && daily_files_to_pull !== false) {
-    // Pull each new daily dir, then unzip each one fetched cleanly (shared
-    // with the ip_reset retry -- see phil_cv_dailies.js).
-    await pullAndUnzipDailies({
+    // Pull each new daily dir (shared with the ip_reset retry -- see
+    // phil_cv_dailies.js). The sweep below unzips them.
+    await pullDailies({
       job_id,
       run_log,
       system,
@@ -226,6 +198,23 @@ async function run_phil_cv(
       dirs: daily_files_to_pull,
       capture_datetime,
     });
+  }
+
+  // UNZIP SWEEP (CV-1b, port of PROD 43888d9 / 60e91aa; hhm_rpp_philips plan
+  // §7.3, §7.13): every daily folder with an Event.zip and no EventLog.txe,
+  // whoever fetched it -- this run, an earlier run, the backfill re-pull, or an
+  // ip_reset retry whose unzip failed -- if the folder changed in the last 30
+  // days. Replaces unzipping only last_aquired_dir and this run's new dirs.
+  // Runs even when the device is unreachable: it only reads the local store.
+  for (const daily_dir of folders_to_unzip(scan_system_folder(system.debian_server_path))) {
+    await exec_phil_cv_unzip(
+      job_id,
+      run_log,
+      system.id,
+      parse_event_zip,
+      system,
+      daily_dir
+    );
   }
 
   // NOTE: PULL LOD DIRECTORIES FROM HOST

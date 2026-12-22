@@ -246,6 +246,10 @@ const CREDS = [{ id: "12", user_enc: "u", password_enc: "p" }];
 const cvSystem = (script = "phil_cv_22.sh") => ({
   id: "SMETEST1", host_ip: "10.0.0.1", credentials_group: "12", acquisition_script: script,
 });
+const put = (dir, rel) => {
+  fs.mkdirSync(nodePath.dirname(nodePath.join(dir, rel)), { recursive: true });
+  fs.writeFileSync(nodePath.join(dir, rel), "x");
+};
 // Run run_phil_cv in a scratch cwd; record grab/unzip calls.
 const runCv = async ({ listing, prevDaily, prevLod = null, setup = () => {}, script }) => {
   reset();
@@ -253,7 +257,13 @@ const runCv = async ({ listing, prevDaily, prevLod = null, setup = () => {}, scr
   previous.last_phil_cv_lod = prevLod;
   const calls = { grab: [], unzip: [] };
   listSlot.impl = async () => listing;
-  grabSlot.impl = async (_j, _r, _sme, path, _s, args) => (calls.grab.push({ path, dir: args[3] }), "");
+  // A successful fetch leaves Event.zip on disk, as the real script does: the
+  // unzip sweep (CV-1b) unzips what is on disk, not what this run fetched.
+  grabSlot.impl = async (_j, _r, sme, path, _s, args) => {
+    calls.grab.push({ path, dir: args[3] });
+    put(process.cwd(), `files/${sme}/${args[3]}/Event.zip`);
+    return "";
+  };
   unzipSlot.impl = async (_j, _r, _sme, _p, _s, dir) => void calls.unzip.push(dir);
   const cwd = tmpDir();
   const was = process.cwd();
@@ -265,10 +275,6 @@ const runCv = async ({ listing, prevDaily, prevLod = null, setup = () => {}, scr
     process.chdir(was);
   }
   return calls;
-};
-const put = (dir, rel) => {
-  fs.mkdirSync(nodePath.dirname(nodePath.join(dir, rel)), { recursive: true });
-  fs.writeFileSync(nodePath.join(dir, rel), "x");
 };
 const PREV = "daily_2026_11_27";
 const NOTHING_NEW = `Settings ${PREV}\n`; // previous daily is the last entry
@@ -303,7 +309,6 @@ test("zip missing: still re-pulled, then unzipped", async () => {
 });
 
 test("LOD pull uses the system's transport", async () => {
-  // (LOD is only evaluated when there is a new daily -- existing behaviour.)
   const listing = `${PREV} daily_2026_12_08 lod_20251211_1805 lod_20260304_2024\n`;
   const setup = (cwd) => {
     put(cwd, `files/SMETEST1/${PREV}/Event.zip`);
