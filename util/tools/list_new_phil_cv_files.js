@@ -61,12 +61,10 @@ async function list_new_phil_cv_files(
     files_list
   );
 
-  // IF daily_files_to_pull IS null, BREAK EARLY DUE TO CONNECTION ISSUE
-  if (!daily_files_to_pull) {
-    let lod_files_to_pull = null;
-    return { daily_files_to_pull, lod_files_to_pull };
-  }
-
+  // NO EARLY RETURN WHEN daily_files_to_pull IS null: that only means "no new
+  // daily dir" (a connection failure returned above, at !files_list). LOD dirs
+  // are listed independently, so a new lod_ dir is found on the run after it
+  // appears, not on the next run that also finds a new daily dir (PROD 3ed085a).
   const lod_files_to_pull = await list_new_lod_files(
     job_id,
     run_log,

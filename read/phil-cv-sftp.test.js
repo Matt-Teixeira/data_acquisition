@@ -221,6 +221,14 @@ test("SFTP list failure: same stderr shape, same classification and routing as F
   assert.deepEqual(queued.online, []);
 });
 
+test("no new daily dir: a new lod_ dir is still listed (PROD 3ed085a)", async () => {
+  reset();
+  listSlot.impl = async () => "daily_2026_12_10 lod_20251211_1805 lod_20260304_2024\n";
+  const sys = { id: "SMETEST1", acquisition_script: "phil_cv_22.sh" };
+  const r = await list_new_phil_cv_files("j", newRunLog(), sys.id, "10.0.0.1", "daily_2026_12_10", "lod_20251211_1805", "u", "p", sys, "cdt");
+  assert.deepEqual(r, { daily_files_to_pull: null, lod_files_to_pull: ["lod_20260304_2024"] });
+});
+
 test("list step picks its script by transport", async () => {
   reset();
   const seen = [];
