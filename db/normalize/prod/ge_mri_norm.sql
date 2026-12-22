@@ -901,3 +901,154 @@ VALUES(
 	NULL,
 	NULL
 );
+
+--> NEW 01/02/26
+
+-->
+-->
+
+INSERT INTO config.acquisition(system_id, host_ip, mmb_ip, protocal, debian_server_path, credentials_group, acquisition_script, run_group, host, user_id, acqu_point)
+VALUES (
+	'SME21824',
+	'10.47.88.52',
+	NULL,
+	'lftp',
+	'/home/prod/hhm_data_acquisition/files/SME21824',
+	'5',
+	'ge_mri_22_1.sh',
+	1,
+	NULL,
+	NULL,
+	NULL
+);
+
+INSERT INTO config.log (system_id, file_name, dir_name, regex_models, pg_tables, column_name, agg)
+VALUES(
+	'SME21824',
+	'gesys_RVSTONEMR1.log',
+	'gesys',
+	ARRAY['block', 'sub_block'],
+	ARRAY['ge_mri_gesys'],
+	NULL,
+	NULL
+);
+
+-->
+-->
+
+INSERT INTO config.acquisition(system_id, host_ip, mmb_ip, protocal, debian_server_path, credentials_group, acquisition_script, run_group, host, user_id, acqu_point)
+VALUES (
+	'SME21917',
+	'192.168.110.31',
+	NULL,
+	'lftp',
+	'/home/prod/hhm_data_acquisition/files/SME21917',
+	'5',
+	'ge_mri_22_1.sh',
+	1,
+	NULL,
+	NULL,
+	NULL
+);
+
+INSERT INTO config.log (system_id, file_name, dir_name, regex_models, pg_tables, column_name, agg)
+VALUES(
+	'SME21917',
+	'gesys_VLGCTRMR1.log',
+	'gesys',
+	ARRAY['block', 'sub_block'],
+	ARRAY['ge_mri_gesys'],
+	NULL,
+	NULL
+);
+
+-->
+--> 01/28/26
+/*
+INSERT INTO config.acquisition(system_id, host_ip, mmb_ip, protocal, debian_server_path, credentials_group, acquisition_script, run_group, host, user_id, acqu_point)
+VALUES (
+	'SME21932',
+	'10.47.20.62',
+	NULL,
+	'lftp',
+	'/home/prod/hhm_data_acquisition/files/SME21932',
+	'4',
+	'ge_mri_22_1.sh',
+	1,
+	NULL,
+	NULL,
+	NULL
+);
+*/
+
+UPDATE 
+	config.acquisition
+SET 
+	host_ip = '10.47.20.62',
+	debian_server_path = '/home/prod/hhm_data_acquisition/files/SME21932',
+	credentials_group = '4',
+	acquisition_script = 'ge_mri_22_1.sh',
+	run_group = 1
+WHERE 
+	system_id = 'SME21932';
+
+INSERT INTO config.log (system_id, file_name, dir_name, regex_models, pg_tables, column_name, agg)
+VALUES(
+	'SME21932',
+	'gesys_DAWSONMR.log',
+	'gesys',
+	ARRAY['block', 'sub_block'],
+	ARRAY['ge_mri_gesys'],
+	NULL,
+	NULL
+);
+
+-->
+--> 02/04/26
+
+UPDATE 
+	config.acquisition
+SET 
+	host_ip = '10.208.105.31',
+	debian_server_path = '/home/prod/hhm_data_acquisition/files/SME21922',
+	credentials_group = '6',
+	acquisition_script = 'ge_mri_22_1.sh',
+	run_group = 1
+WHERE 
+	system_id = 'SME21922';
+
+INSERT INTO config.log (system_id, file_name, dir_name, regex_models, pg_tables, column_name, agg)
+VALUES(
+	'SME21922',
+	'gesys_GNSVLMR2.log',
+	'gesys',
+	ARRAY['block', 'sub_block'],
+	ARRAY['ge_mri_gesys'],
+	NULL,
+	NULL
+);
+
+-->
+--> 03/10/26
+
+UPDATE 
+	config.acquisition
+SET 
+	host_ip = '10.154.16.103',
+	debian_server_path = '/home/prod/hhm_data_acquisition/files/SME21284',
+	credentials_group = '5',
+	acquisition_script = 'ge_mri_22_1.sh',
+	run_group = 1
+WHERE 
+	system_id = 'SME21284';
+
+INSERT INTO config.log (system_id, file_name, dir_name, regex_models, pg_tables, column_name, agg)
+VALUES(
+	'SME21284',
+	'gesys_HCMR01.log',
+	'gesys',
+	ARRAY['block', 'sub_block'],
+	ARRAY['ge_mri_gesys'],
+	NULL,
+	NULL
+);
