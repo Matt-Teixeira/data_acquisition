@@ -64,7 +64,9 @@ for (const rel of ["GE/ge_mri_22_2.sh", "GE/ge_mri_22_3.sh"]) {
 const REC = `printf '%s\\n' "$@" END >> "$FAKE_DIR/argv"\n`;
 const FAKE = {
   lftp: `#!/bin/sh\n${REC}`,
-  sshpass: `#!/bin/sh\n${REC}`,
+  // scp's destination is its last arg: create it (as a real copy would) unless
+  // it is a directory -- the ge_cv_22* scripts publish only a file that landed.
+  sshpass: `#!/bin/sh\nfor a; do last=$a; done\n[ -d "$last" ] || : > "$last"\n${REC}`,
   ssh: `#!/bin/sh\n${REC}tar -cf - -T /dev/null\n`,
 };
 const runFaked = (rel, fake, args = ["10.0.0.1", "geuser", "pw", null]) => {
