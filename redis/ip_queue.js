@@ -1,4 +1,5 @@
 const initRedis = require("./redis_instance");
+const { take_queue, return_to_queue } = require("./take_queue");
 const [addLogEvent] = require("../utils/logger/log");
 const {
   type: { I, W, E },
@@ -43,41 +44,17 @@ async function add_to_redis_queue(job_id, run_log, system) {
   }
 }
 
-async function get_redis_ip_queue() {
-  const redisClient = await initRedis(
-    process.env.REDIS_PORT,
-    process.env.REDIS_HOST
-  );
-  try {
-    const queue_data = await redisClient.sendCommand([
-      "lrange",
-      "ip:queue",
-      "0",
-      "1000"
-    ]);
-    await redisClient.quit();
-    const ip_systems = [];
-    for (const system of queue_data) ip_systems.push(JSON.parse(system));
-    return ip_systems;
-  } catch (error) {
-    console.log(error);
-    await redisClient.quit();
-  }
+// Every entry becomes one parallel retry, so a backlog is worked off over
+// several runs. Entries past the limit stay queued.
+const IP_QUEUE_MAX_TAKE = 1000;
+
+// Atomically takes the oldest entries: { entries, malformed }.
+async function take_redis_ip_queue() {
+  return take_queue("ip:queue", IP_QUEUE_MAX_TAKE);
 }
 
-async function clear_redis_ip_queue() {
-  const redisClient = await initRedis(
-    process.env.REDIS_PORT,
-    process.env.REDIS_HOST
-  );
-  try {
-    const queue_data = await redisClient.sendCommand(["del", "ip:queue"]);
-    await redisClient.quit();
-    return queue_data;
-  } catch (error) {
-    console.log(error);
-    await redisClient.quit();
-  }
+async function return_to_redis_ip_queue(entries) {
+  await return_to_queue("ip:queue", entries);
 }
 
 async function add_system_reset_totalizer(job_id, run_log, system) {
@@ -175,8 +152,8 @@ async function clear_redis_system_total_queue() {
 
 module.exports = {
   add_to_redis_queue,
-  get_redis_ip_queue,
-  clear_redis_ip_queue,
+  take_redis_ip_queue,
+  return_to_redis_ip_queue,
   add_system_reset_totalizer,
   get_redis_system_total_queue,
   clear_redis_system_total_queue

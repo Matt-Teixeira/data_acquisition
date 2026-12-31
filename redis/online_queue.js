@@ -1,4 +1,5 @@
 const initRedis = require("./redis_instance");
+const { take_queue } = require("./take_queue");
 const [addLogEvent] = require("../utils/logger/log");
 const {
   type: { I, W, E },
@@ -58,47 +59,14 @@ async function add_to_online_queue(job_id, run_log, system) {
   }
 }
 
-async function get_redis_online_queue() {
-  //addLogEvent(I, run_log, "get_redis_online_queue", cal, note, null);
-  const redisClient = await initRedis(
-    process.env.REDIS_PORT,
-    process.env.REDIS_HOST
-  );
-  try {
-    const queue_data = await redisClient.sendCommand([
-      "lrange",
-      "online:queue",
-      "0",
-      "1000"
-    ]);
-    await redisClient.quit();
-    const online_systems = [];
-    for (const system of queue_data) online_systems.push(JSON.parse(system));
-    return online_systems;
-  } catch (error) {
-    console.log(error);
-    await redisClient.quit();
-    //addLogEvent(E, run_log, "get_redis_online_queue", cat, note, error);
-  }
-}
-
-async function clear_redis_online_queue() {
-  const redisClient = await initRedis(
-    process.env.REDIS_PORT,
-    process.env.REDIS_HOST
-  );
-  try {
-    const queue_data = await redisClient.sendCommand(["del", "online:queue"]);
-    await redisClient.quit();
-    return queue_data;
-  } catch (error) {
-    console.log(error);
-    await redisClient.quit();
-  }
+// Atomically takes the whole queue: { entries, malformed }. No limit: the
+// consumer only writes to Postgres, and each run must see every entry of a
+// system to keep the latest one.
+async function take_redis_online_queue() {
+  return take_queue("online:queue", Number.MAX_SAFE_INTEGER);
 }
 
 module.exports = {
-  get_redis_online_queue,
-  clear_redis_online_queue,
+  take_redis_online_queue,
   add_to_online_queue
 };

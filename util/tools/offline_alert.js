@@ -1,10 +1,7 @@
 const db = require("../../utils/db/pg-pool");
 const pgp = require("pg-promise")();
 const { pg_column_sets } = require("../../utils/db/sql/pg-helpers");
-const {
-  get_redis_online_queue,
-  clear_redis_online_queue
-} = require("../../redis");
+const { take_redis_online_queue } = require("../../redis");
 
 const [addLogEvent] = require("../../utils/logger/log");
 const {
@@ -22,9 +19,19 @@ const sqlBool = (v) => (v === null || v === undefined ? "NULL" : v ? "TRUE" : "F
 
 async function insertHeartbeat(run_log) {
   await addLogEvent(I, run_log, "insertHeartbeat", cal, null, null);
-  const queue = await get_redis_online_queue();
+  // Atomic: entries pushed from here on stay queued for the next run.
+  const { entries: queue, malformed } = await take_redis_online_queue();
+  if (malformed.length) {
+    await addLogEvent(
+      W,
+      run_log,
+      "insertHeartbeat",
+      det,
+      { message: "Malformed online:queue entries dropped", malformed },
+      null
+    );
+  }
 
-  await clear_redis_online_queue();
   await upsert_query_builder(queue);
   await writeStatsHistory(run_log, queue);
 }

@@ -1,6 +1,9 @@
 const getTunnelsByIP = require("../../utils/vpn/get-tunnels-by-ip");
 const resetTunnels = require("../../utils/vpn/reset-tunnels");
-const { get_redis_ip_queue, clear_redis_ip_queue } = require("../../redis");
+const {
+  take_redis_ip_queue,
+  return_to_redis_ip_queue,
+} = require("../../redis");
 const { extract_ip, captureDatetime } = require("../../util");
 const { retryHhmSystem } = require("../hhm/_shared");
 const { getConfig } = require("../hhm/_configs");
@@ -17,7 +20,20 @@ const { v4: uuidv4 } = require("uuid");
 async function reset_tunnel(run_log) {
   const capture_datetime = captureDatetime();
   try {
-    const ip_queue = await get_redis_ip_queue();
+    // Atomic: this run owns exactly the entries it took. Whatever other jobs
+    // queue from here on stays for the next run, so never clear ip:queue here.
+    const { entries: ip_queue, malformed } = await take_redis_ip_queue();
+
+    if (malformed.length) {
+      await addLogEvent(
+        W,
+        run_log,
+        "reset_tunnel",
+        det,
+        { message: "Malformed ip:queue entries dropped", malformed },
+        null
+      );
+    }
 
     if (!ip_queue.length) {
       await addLogEvent(
@@ -63,14 +79,18 @@ async function reset_tunnel(run_log) {
       null
     );
 
+    // null = the util.ip_sec lookup itself failed (getTunnelsByIP logged why);
+    // "no tunnel for any ip" is [] and carries on to the retries. Put the
+    // entries back so the next run can try them.
     if (!tunnels_by_ip) {
+      await return_to_redis_ip_queue(ip_queue);
       await addLogEvent(
         W,
         run_log,
         "reset_tunnel",
         det,
         {
-          message: "No tunnels assocciated with systems",
+          message: "Tunnel lookup failed; entries returned to ip:queue",
           systems: parsed_data.id,
         },
         null
@@ -86,8 +106,6 @@ async function reset_tunnel(run_log) {
     await resetTunnels(run_log, ip_tunnels_2);
     */
     // await resetTunnels(run_log, tunnels_by_ip);
-
-    await clear_redis_ip_queue();
 
     console.log("Start of 5 second timer");
     await setTimeout(5_000);
@@ -184,23 +202,6 @@ async function reset_tunnel(run_log) {
     try {
       const promises = jobs.map((job) => job());
       await Promise.all(promises);
-
-      const ip_queue_post_reset = await get_redis_ip_queue();
-      await clear_redis_ip_queue();
-
-      if (!ip_queue_post_reset.length) return;
-
-      await addLogEvent(
-        I,
-        run_log,
-        "reset_tunnel",
-        det,
-        {
-          message: "Data not acquired post tunnel reset",
-          ip_queue_post_reset,
-        },
-        null
-      );
     } catch (error) {
       await addLogEvent(E, run_log, "reset_tunnel", cat, null, error);
     }

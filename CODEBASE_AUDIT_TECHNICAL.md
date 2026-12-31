@@ -59,7 +59,7 @@ Acquisition **cursors** (Philips CV daily/lod directory positions) are plain Red
 
 ### ip_reset: current state and re-enablement readiness
 
-**What it does today** (`jobs/tunnel_reset/index.js`): read `ip:queue` (LRANGE 0..1000) → extract IPs → look up tunnels in `util.ip_sec` → **skip the actual VNS3 reset** → `DEL ip:queue` → 5s vestigial settle wait → pre-fetch credentials per (manufacturer, modality) → build and run all retries in parallel → drain/DEL the queue again → log leftovers. The Redis-drain + DB-insert pipeline the owner needs is intact and functioning.
+**What it does today** (`jobs/tunnel_reset/index.js`): atomically take up to 1000 entries from `ip:queue` (`LPOP` with a count; anything queued later stays for the next run) → extract IPs → look up tunnels in `util.ip_sec` (if the lookup itself fails, put the entries back and stop) → **skip the actual VNS3 reset** → 5s vestigial settle wait → pre-fetch credentials per (manufacturer, modality) → build and run all retries in parallel. The Redis-drain + DB-insert pipeline the owner needs is intact and functioning.
 
 **The bypass** is exactly [jobs/tunnel_reset/index.js:65-72](jobs/tunnel_reset/index.js#L65-L72): a commented split-batch block plus a commented single-line `// await resetTunnels(run_log, tunnels_by_ip);`.
 
@@ -134,6 +134,12 @@ Dev clone → `build.sh` (in-tree `npm install` + image build) → `build-releas
 - **Impact:** a system's one retry request vanishes; because first-attempt failures don't push `online:queue`, that failure is also invisible to `offline_alert` for the cycle.
 - **Recommendation:** atomic drain — `LPOP key count` / `LMPOP`, or `RENAME ip:queue ip:queue:processing` and drain the renamed key — and drop the second-drain `DEL` entirely (leave late arrivals for the next run).
 - **Confidence:** High (verified first-hand).
+- **STATUS 2026-12-31: FIXED** (line numbers above are the old code). `ip_reset` and `offline_alert`
+  now take entries with one `LPOP <count>` ([redis/take_queue.js](redis/take_queue.js), Redis >= 6.2)
+  and never `DEL` the key. `ip:queue` is taken 1000 at a time and the rest stays queued; `online:queue`
+  is taken whole. Tests: [jobs/tunnel_reset/ip-queue.test.js](jobs/tunnel_reset/ip-queue.test.js).
+  Seen on staging the same day: 15 runs each discarded 26 MMB entries (14 systems).
+  `system_reset_totalizer` still reads and then `DEL`s its own queue.
 
 ### BUG-003 — Philips-MRI retry path is structurally broken: wrong script, wrong arg shape, no tunnel IP
 - **Location:** [jobs/tunnel_reset/index.js:101-115](jobs/tunnel_reset/index.js#L101-L115) (hardcodes `./jobs/mmb/read/sh/rsync_mmb.sh` for every `data_source === "mmb"` entry, ignoring the `system.rsyncShPath` the producers deliberately ship); producers [read/exec-remote_rsync.js:112-118](read/exec-remote_rsync.js#L112-L118) (3-arg `rsyncShArgs` for the root directory-mirror script, and **no `mmb_ip` field**) vs [jobs/mmb/read/exec-rsync.js:95](jobs/mmb/read/exec-rsync.js#L95) (5-arg shape); [util/tools/tunnel_reset.js:29-31](util/tools/tunnel_reset.js#L29-L31) (`extract_ip` reads `entry.mmb_ip`).
@@ -278,6 +284,8 @@ Dev clone → `build.sh` (in-tree `npm install` + image build) → `build-releas
 - **Evidence:** if any element fails to parse, the getter returns `undefined` after a successful LRANGE; the consumer then **still clears the queue** (deleting every valid entry unread) and crashes iterating `undefined`. (`reset_tunnel` accidentally survives — its TypeError fires before its clear.)
 - **Recommendation:** parse per-element with skip-and-log; never return `undefined` from the getters.
 - **Confidence:** High. **Severity:** MEDIUM.
+- **STATUS 2026-12-31: FIXED for `ip:queue` and `online:queue`** (with BUG-002): a malformed entry is
+  logged as a WARN and dropped, the rest are processed. `system_reset_totalizer:queue` is still open.
 
 ### BUG-008 — althea_env reports success with a stale timestamp when the pull fails; first-ever failure is invisible
 - **Location:** [util/tools/list_new_files_althea_env.js:31-57](util/tools/list_new_files_althea_env.js#L31-L57); enabler [read/exec-pull_files_vm.js:47-51](read/exec-pull_files_vm.js#L47-L51) (catches everything, returns `[]`, caller never checks).
@@ -636,7 +644,7 @@ Fix as **one deliberate change**: `npm rm cron ioredis lodash pm2 short-uuid && 
 | SEC-002 | HIGH | Security | Decrypted passwords leak into cron out, app_run_logs, alert table via execFile error messages — **redactor half FIXED 2026-09-01; verified 100% effective over 6 days (27,750 masked, 0 unmasked). History: see SEC-011** | read/exec-hhm_data_grab.js:192,215,295,302 (+siblings) | High | Done: exec-error redactor. Remaining: env-passed secrets (SEC-004) |
 | SEC-003 | HIGH | Security | `update_db_creds` prints decrypted credential table to stdout | util/encrypt/old_to_new_process.js:38-39,65-66 | High | Remove logs / delete job |
 | BUG-001 | HIGH | Bug | Queue drains clear Redis before PG writes; no transactions — mid-run failure loses cycle data | util/tools/offline_alert.js:23-30, system_reset_totalizer.js:23-26 | High | Read → write (in tx) → clear |
-| BUG-002 | HIGH | Bug | Non-atomic LRANGE+DEL; post-retry second DEL destroys concurrent pushes; 1000-entry cap vs whole-key DEL | jobs/tunnel_reset/index.js:20,74,172-173; redis/ip_queue.js:52-57 | High | Atomic drain (LPOP count / rename-claim); drop second DEL |
+| BUG-002 | HIGH | Bug | Non-atomic LRANGE+DEL; post-retry second DEL destroys concurrent pushes; 1000-entry cap vs whole-key DEL — **FIXED 2026-12-31** (totalizer queue still open) | jobs/tunnel_reset/index.js:20,74,172-173; redis/ip_queue.js:52-57 | High | Atomic drain (LPOP count / rename-claim); drop second DEL |
 | BUG-003 | HIGH | Bug | Philips-MRI retry uses wrong script/args; payload lacks mmb_ip — every retry a synthetic failure | jobs/tunnel_reset/index.js:101-115; read/exec-remote_rsync.js:112-118 | High | Dispatch on payload `rsyncShPath`; add `mmb_ip` |
 | BUG-004 | HIGH | Bug | mmb exec-rsync has no timeout; hung ssh strands schedule flock forever, no run record | jobs/mmb/read/exec-rsync.js:53 | High | Apply exec-remote_rsync two-layer timeout (via REF-001) |
 | BUG-005 | HIGH | Bug | Redis connect can hang any run forever (unbounded connect/reconnect) | redis/redis_instance.js:28 | High | Bounded connectTimeout + reconnectStrategy |
@@ -646,7 +654,7 @@ Fix as **one deliberate change**: `npm rm cron ioredis lodash pm2 short-uuid && 
 | BUG-022 | HIGH | Bug | expect script hangs at unanswered host-key prompt, exits 0, recorded as success (SME16377 dark + green) — **FIXED 2026-09-02** (strict `-F config`, exit-status propagation, tripwire, classifier entry) | read/sh/GE/ge_mri_22_3.sh | High | Verify on next cycle: SME16377 acquires or reports an honest category |
 | BUG-023 | MEDIUM | Bug | `host_key_new` mislabeled wrong-password (exit 5), timeout (124) and generic ssh failures on accept-new scripts — **FIXED 2026-09-04, VALIDATED IN PRODUCTION 2026-09-08** (SME21917/23 → `credentials`) | connection_regex.js; ge_mri_22_1.sh / 22_4.sh | High | Verify next cycle: SME21917/SME21923 → `credentials`; SME16380 → `hanging_exec`. Creds for those two still need fixing |
 | DX-012 | LOW | DX | CATCH-path notes lacked stdout/exit code — honest failures unexplained in the run log — **FIXED 2026-09-04, VALIDATED 2026-09-08** | read/exec-*.js catch blocks; util/log_shapes.js | High | Verify next cycle: ERROR notes carry exit_code/stderr/stdout |
-| BUG-007 | MEDIUM | Bug | One corrupt queue entry → getter returns undefined, clear still destroys batch | redis/online_queue.js:76-82 + consumers | High | Per-element parse, skip-and-log |
+| BUG-007 | MEDIUM | Bug | One corrupt queue entry → getter returns undefined, clear still destroys batch — **FIXED 2026-12-31** (totalizer queue still open) | redis/online_queue.js:76-82 + consumers | High | Per-element parse, skip-and-log |
 | BUG-008 | MEDIUM | Bug | althea_env logs success + stale timestamp on failed pull; first-ever failure invisible | util/tools/list_new_files_althea_env.js:31-57 | High | Success flag; failure rows; ERROR on ENOENT |
 | BUG-009 | MEDIUM | Bug | reset_tunnel clears queue before creds fetch/job build — failure window loses retries | jobs/tunnel_reset/index.js:74 vs :92 | High | Clear after job construction / claim key |
 | BUG-010 | MEDIUM | Bug/Perf | CV path-doubling (`files/files`) defeats backfill check → re-pull+re-unzip every cycle | jobs/hhm/philips/philips_cv.js:150 | High | Drop extra `files/` segment |

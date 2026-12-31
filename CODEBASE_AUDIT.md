@@ -72,9 +72,11 @@ The jobs that copy the "who's online" notepad into the database do it in the wro
 
 **BUG-002 (HIGH) — Results added at the wrong moment get thrown away.**
 The retry job reads the "try again" list, does its work, then erases the *entire* list — including any new entries other jobs added while it was working. Those machines lose their retry silently. There's also a size limit quirk: the job only ever reads the first ~1,000 entries but erases everything, so a large backlog would be partially destroyed exactly when things are already going wrong. The fix is a standard "take items off the list one at a time" approach instead of "read, then wipe everything."
+**Fixed 2026-12-31.** The retry job now takes entries off the list in one step and never wipes it, so anything added while it works waits for the next run. The "who's online" job takes its entries the same way. The failure-counter job still uses the old read-then-wipe method.
 
 **BUG-007 (MEDIUM) — One garbled entry ruins the whole batch.**
 If a single entry on the notepad is malformed, the reading step gives up entirely — but the *erasing* step still runs. One bad entry destroys all the good ones. Fix: skip the bad entry, keep the rest.
+**Fixed 2026-12-31** for the retry list and the "who's online" list: the bad entry is logged and skipped. The failure-counter list is still open.
 
 **BUG-008 (MEDIUM) — One pickup type reports "success" even when it failed.**
 The "althea" pickup job, when it can't reach its server, quietly reuses the *previous* run's file and reports success with an old timestamp. A machine could be unreachable for days while the dashboard shows it healthy. And if it fails on its very first attempt ever, nothing gets recorded at all.
@@ -215,7 +217,7 @@ Nothing in this plan needs downtime beyond the normal release process, and Phase
 | SEC-002 | HIGH | Failed pickups copy passwords into logs and the database via error messages. **Fixed; verified 100% effective over 6 days.** |
 | SEC-003 | HIGH | An admin job prints the whole password list to the screen/logs. |
 | BUG-001 | HIGH | Status results are erased before they're safely stored — a hiccup loses them forever. |
-| BUG-002 | HIGH | The retry list's wipe-everything habit destroys entries added mid-run (and any backlog past ~1,000). |
+| BUG-002 | HIGH | The retry list's wipe-everything habit destroys entries added mid-run (and any backlog past ~1,000). **Fixed 2026-12-31** (failure-counter list still open). |
 | BUG-003 | HIGH | Philips MRI retries always fail — wrong script, wrong instructions. |
 | BUG-004 | HIGH | One transfer type has no time limit; one hung machine silently freezes its whole schedule group. |
 | BUG-005 | HIGH | If Redis is down, every job freezes forever instead of reporting an error. |
@@ -224,7 +226,7 @@ Nothing in this plan needs downtime beyond the normal release process, and Phase
 | BUG-021 | HIGH | Two machines report healthy while collecting nothing — failed every run for 13+ days, dashboard shows green. |
 | BUG-022 | HIGH | A third machine dark while showing green — stuck at an unanswered security prompt, reports success. **Fixed 2026-09-02.** |
 | BUG-023 | MEDIUM | One error label is wrong for a whole family: wrong-password and hang failures both show as "host key changed." **Fixed 2026-09-04.** |
-| BUG-007 | MEDIUM | One garbled notepad entry destroys the whole batch. |
+| BUG-007 | MEDIUM | One garbled notepad entry destroys the whole batch. **Fixed 2026-12-31** (failure-counter list still open). |
 | BUG-008 | MEDIUM | The althea pickup reports "success" with an old timestamp when it actually failed. |
 | BUG-009 | MEDIUM | The retry job erases its list before it's ready — an early failure loses everything queued. |
 | BUG-010 | MEDIUM | A one-word path typo causes a pointless re-download per machine every half hour. |
