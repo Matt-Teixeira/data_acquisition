@@ -1,8 +1,5 @@
 const db = require("../../utils/db/pg-pool");
-const {
-  get_redis_system_total_queue,
-  clear_redis_system_total_queue,
-} = require("../../redis");
+const { take_redis_system_total_queue } = require("../../redis");
 
 const [addLogEvent] = require("../../utils/logger/log");
 const {
@@ -20,9 +17,18 @@ async function increment_system_reset_totals(run_log) {
     null
   );
   try {
-    const queue = await get_redis_system_total_queue();
-
-    await clear_redis_system_total_queue();
+    // Atomic: entries pushed from here on stay queued for the next run.
+    const { entries: queue, malformed } = await take_redis_system_total_queue();
+    if (malformed.length) {
+      await addLogEvent(
+        W,
+        run_log,
+        "increment_system_reset_totals",
+        det,
+        { message: "Malformed system_reset_totalizer:queue entries dropped", malformed },
+        null
+      );
+    }
     await update_system_reset_total(queue, run_log);
   } catch (error) {
     console.log(error);

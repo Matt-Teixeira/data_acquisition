@@ -112,49 +112,16 @@ async function add_system_reset_totalizer(job_id, run_log, system) {
   }
 }
 
-async function get_redis_system_total_queue() {
-  const redisClient = await initRedis(
-    process.env.REDIS_PORT,
-    process.env.REDIS_HOST
-  );
-  try {
-    const queue_data = await redisClient.sendCommand([
-      "lrange",
-      "system_reset_totalizer:queue",
-      "0",
-      "1000"
-    ]);
-    await redisClient.quit();
-    const systems = [];
-    for (const system of queue_data) systems.push(JSON.parse(system));
-    return systems;
-  } catch (error) {
-    console.log(error);
-    await redisClient.quit();
-  }
+// Atomically takes the whole queue: { entries, malformed }. No limit: the
+// consumer only updates Postgres and counts each system once per run.
+async function take_redis_system_total_queue() {
+  return take_queue("system_reset_totalizer:queue", Number.MAX_SAFE_INTEGER);
 }
-
-async function clear_redis_system_total_queue() {
-  const redisClient = await initRedis(
-    process.env.REDIS_PORT,
-    process.env.REDIS_HOST
-  );
-  try {
-    const queue_data = await redisClient.sendCommand(["del", "system_reset_totalizer:queue"]);
-    await redisClient.quit();
-    return queue_data;
-  } catch (error) {
-    console.log(error);
-    await redisClient.quit();
-  }
-}
-
 
 module.exports = {
   add_to_redis_queue,
   take_redis_ip_queue,
   return_to_redis_ip_queue,
   add_system_reset_totalizer,
-  get_redis_system_total_queue,
-  clear_redis_system_total_queue
+  take_redis_system_total_queue
 };

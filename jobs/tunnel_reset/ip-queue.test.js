@@ -1,12 +1,13 @@
-// jobs/tunnel_reset/ip-queue.test.js — ip_reset and offline_alert remove only
-// the queue entries they have taken (audit BUG-002). Pins:
+// jobs/tunnel_reset/ip-queue.test.js — ip_reset, offline_alert and
+// system_reset_totalizer remove only the queue entries they have taken (audit
+// BUG-002). Pins:
 //   1. an entry queued while ip_reset runs (tunnel lookup or retries) stays on
 //      ip:queue for the next run;
 //   2. a failed tunnel lookup puts the taken entries back, in order;
 //   3. a retry never pushes to ip:queue, so no entry can loop forever;
 //   4. a backlog past the per-run limit stays queued, and one malformed entry
 //      does not cost the others;
-//   5. the same for offline_alert and online:queue.
+//   5. the same for offline_alert (online:queue) and system_reset_totalizer.
 // No database, no Redis: the pg pool is stubbed and redis_instance is an
 // in-memory fake, so the real queue code runs. The pull scripts are fakes.
 // Run from the repo root:  node --test jobs/tunnel_reset/ip-queue.test.js
@@ -56,6 +57,7 @@ require("timers/promises").setTimeout = async () => {}; // ip_reset's 5 s settle
 
 const reset_tunnel = require("./index");
 const { insertHeartbeat } = require("../../util/tools/offline_alert");
+const { increment_system_reset_totals } = require("../../util/tools/system_reset_totalizer");
 const exec_hhm_data_grab = require("../../read/exec-hhm_data_grab");
 const exec_phil_cv_data_grab = require("../../read/exec-phil_cv_data_grab");
 const exec_list_dirs = require("../../read/exec-list_dirs");
@@ -226,4 +228,35 @@ test("offline_alert: more than 1001 entries are all written", async () => {
   await insertHeartbeat(newRunLog());
   assert.match(sql, /'T1499'/);
   assert.deepEqual(list("online:queue"), []);
+});
+
+// --- system_reset_totalizer ---------------------------------------------------
+
+test("totalizer: an entry queued right after the read is counted by the next run", async () => {
+  const key = "system_reset_totalizer:queue";
+  push(key, { id: "SMETEST1", data_source: "hhm" });
+  after_command = once(() => push(key, { id: "SMETEST2", data_source: "mmb" }));
+  const counted = [];
+  db_any = async (_q, [id]) => void counted.push(id);
+
+  await increment_system_reset_totals(newRunLog());
+  assert.deepEqual(counted, ["SMETEST1"]);
+  assert.deepEqual(ids(key), ["SMETEST2"]);
+  await increment_system_reset_totals(newRunLog());
+  assert.deepEqual(counted, ["SMETEST1", "SMETEST2"]);
+  assert.deepEqual(ids(key), []);
+});
+
+test("totalizer: a malformed entry and a backlog past 1001 cost no counts", async () => {
+  const key = "system_reset_totalizer:queue";
+  COMMANDS.RPUSH(key, "{not json");
+  push(key, ...Array.from({ length: 1500 }, (_, i) => ({ id: `T${i}`, data_source: "mmb" })));
+  let counted = 0;
+  db_any = async () => void counted++;
+  const run_log = newRunLog();
+  await increment_system_reset_totals(run_log);
+  assert.equal(counted, 1500);
+  assert.deepEqual(list(key), []);
+  const warning = run_log.log_events.find((e) => e.type === "WARN" && e.note?.malformed);
+  assert.deepEqual(warning.note.malformed, ["{not json"]);
 });

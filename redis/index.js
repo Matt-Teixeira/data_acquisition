@@ -3,8 +3,7 @@ const {
   take_redis_ip_queue,
   return_to_redis_ip_queue,
   add_system_reset_totalizer,
-  get_redis_system_total_queue,
-  clear_redis_system_total_queue
+  take_redis_system_total_queue
 } = require("./ip_queue");
 const {
   take_redis_online_queue,
@@ -20,6 +19,5 @@ module.exports = {
   add_to_online_queue,
   take_redis_online_queue,
   add_system_reset_totalizer,
-  get_redis_system_total_queue,
-  clear_redis_system_total_queue
+  take_redis_system_total_queue
 };
